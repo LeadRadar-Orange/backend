@@ -36,7 +36,7 @@ class ParserSettings(BaseSettings):
     )
     # Identifiable bot UA with a contact (SPEC §1.7.1). Measured: a spoofed browser UA gets HTTP 429
     # (Retry-After 1000 s) from Wikidata and tarpitted connections from Akamai sites such as dhl.com.
-    user_agent: str = "LeadRadarBot/0.1 (+https://github.com/MacLovins/backend)"
+    user_agent: str = "LeadRadarBot/0.1 (+https://github.com/LeadRadar-Orange/backend)"
     cache_dir: Path = Path(".cache/parser")
     cache_ttl_s: int = 86_400
     host_rps: float = 1.0

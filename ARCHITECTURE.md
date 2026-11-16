@@ -1,9 +1,9 @@
 # LeadRadar — архитектура, этапы, план
 
 > **Единый источник правды** по архитектуре, контрактам между папками и плану на 48 часов.
-> **Репозитории:** [MacLovins/backend](https://github.com/MacLovins/backend) — этот файл, `parser/`, `ai/`, `auth/`, `core/` ·
-> [MacLovins/frontend](https://github.com/MacLovins/frontend) — SPA. Клонируйте оба рядом: `LeadRadar/backend`, `LeadRadar/frontend`.
-> ТЗ по папкам: [parser](parser/SPEC.md) · [frontend](https://github.com/MacLovins/frontend/blob/main/SPEC.md) · [общие правила бэкенда](BACKEND.md) ·
+> **Репозитории:** [LeadRadar-Orange/backend](https://github.com/LeadRadar-Orange/backend) — этот файл, `parser/`, `ai/`, `auth/`, `core/` ·
+> [LeadRadar-Orange/frontend](https://github.com/LeadRadar-Orange/frontend) — SPA. Клонируйте оба рядом: `LeadRadar/backend`, `LeadRadar/frontend`.
+> ТЗ по папкам: [parser](parser/SPEC.md) · [frontend](https://github.com/LeadRadar-Orange/frontend/blob/main/SPEC.md) · [общие правила бэкенда](BACKEND.md) ·
 > [core](core/SPEC.md) · [ai](ai/SPEC.md) · [auth](auth/SPEC.md)
 >
 > Версия 1.0 · 2026-09-25 · Документация на русском, код, UI и идентификаторы на английском.
@@ -319,8 +319,8 @@ P1 внутри 48 ч (по убыванию пользы): Google News RSS, GLE
 
 ### 4.3 Папки: роль, связи, владелец
 
-Репо `MacLovins/backend` содержит `parser/`, `ai/`, `auth/` и `core/` (один uv workspace) и общие правила бэкенда
-в `BACKEND.md`, репо `MacLovins/frontend` — SPA.
+Репо `LeadRadar-Orange/backend` содержит `parser/`, `ai/`, `auth/` и `core/` (один uv workspace) и общие правила бэкенда
+в `BACKEND.md`, репо `LeadRadar-Orange/frontend` — SPA.
 
 | Папка | Пакет / артефакт | Роль | Зависит от | Кто использует | Владелец |
 |---|---|---|---|---|---|
@@ -475,7 +475,7 @@ role:        admin | sales
 
 ```
 LeadRadar/
-├── backend/                    # github.com/MacLovins/backend — uv workspace + инфраструктура
+├── backend/                    # github.com/LeadRadar-Orange/backend — uv workspace + инфраструктура
 │   ├── ARCHITECTURE.md · openapi.json (снимок API — источник правды для фронта)
 │   ├── BACKEND.md              # общие правила бэкенда (процессы, границы, соглашения)
 │   ├── pyproject.toml          # корень uv workspace (members: parser, ai, auth, core) + ruff, pytest, import-linter
@@ -485,7 +485,7 @@ LeadRadar/
 │   ├── ai/                     # leadradar-ai
 │   ├── auth/                   # leadradar-auth
 │   └── core/                   # leadradar-core
-└── frontend/                   # github.com/MacLovins/frontend — SPA: SPEC.md, openapi.json (копия), Dockerfile, CI
+└── frontend/                   # github.com/LeadRadar-Orange/frontend — SPA: SPEC.md, openapi.json (копия), Dockerfile, CI
 ```
 
 ### 4.10 План на 48 часов

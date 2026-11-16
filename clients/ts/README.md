@@ -1,4 +1,4 @@
-# @maclovins/leadradar-api
+# @leadradar-orange/leadradar-api
 
 TypeScript-типы для LeadRadar API. Генерируются [openapi-typescript](https://openapi-ts.dev)
 из `openapi.json` в корне репо и публикуются в GitHub Packages workflow'ом
@@ -12,18 +12,18 @@ TypeScript-типы для LeadRadar API. Генерируются [openapi-type
 `.npmrc` в корне фронта (токен — GitHub PAT classic со скоупом `read:packages`):
 
 ```
-@maclovins:registry=https://npm.pkg.github.com
+@leadradar-orange:registry=https://npm.pkg.github.com
 //npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}
 ```
 
 ```sh
-npm i -D @maclovins/leadradar-api
+npm i -D @leadradar-orange/leadradar-api
 npm i openapi-fetch
 ```
 
 ```ts
 import createClient from "openapi-fetch";
-import type { paths, components } from "@maclovins/leadradar-api";
+import type { paths, components } from "@leadradar-orange/leadradar-api";
 
 const api = createClient<paths>({ baseUrl: "/api" });
 const { data, error } = await api.GET("/health");

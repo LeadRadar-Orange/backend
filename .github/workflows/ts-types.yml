@@ -30,7 +30,7 @@ jobs:
         with:
           node-version: 22
           registry-url: https://npm.pkg.github.com
-          scope: "@maclovins"
+          scope: "@leadradar-orange"
 
       - name: Generate types
         run: npx --yes openapi-typescript@7.13.0 ../../openapi.json -o index.d.ts
