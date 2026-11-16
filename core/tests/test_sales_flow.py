@@ -71,7 +71,9 @@ def count_queries() -> Iterator[list[str]]:
     statements: list[str] = []
 
     def listener(conn, cursor, statement, *args):
-        statements.append(statement)
+        # The per-request user check of auth (dependencies._load_principal) is not part of the endpoint.
+        if "auth.user_account" not in statement:
+            statements.append(statement)
 
     event.listen(engine.sync_engine, "before_cursor_execute", listener)
     try:
