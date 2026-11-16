@@ -1,0 +1,215 @@
+# Intelligent Automation — ARCHITECTURE §3.5. Market: EU + UK/CH/NO, ≥ 1,000 employees.
+key: intelligent_automation
+name: Intelligent Automation
+description: >-
+  RPA, intelligent document processing, agentic AI and process mining that automate back-office and
+  operational processes (finance, procurement, customer service, logistics operations).
+value_proposition: >-
+  We design, build and run automation and agentic AI use cases end to end, so operations teams get
+  measurable efficiency within months without building a large in-house automation team.
+decision_makers:
+  - COO
+  - CIO
+  - Chief Digital Officer
+  - Head of Digital Transformation
+  - Head of Automation
+  - Head of Process Excellence
+
+icp:
+  countries: [AT, BE, BG, HR, CY, CZ, DK, EE, FI, FR, DE, GR, HU, IE, IT, LV, LT, LU, MT, NL, PL, PT, RO, SK, SI, ES, SE, GB, CH, "NO"]  # quoted: YAML 1.1 reads NO as false
+  employees_min: 1000
+  nice_to_have:
+    - kind: industry_in
+      values: [logistics, postal_courier, airlines, rail, manufacturing, automotive, retail, banking, insurance, telecom, energy_utilities]
+      weight: 2
+    - kind: employees_between
+      values: [5000]
+      weight: 1
+
+rules:
+  - name: Too small for enterprise automation
+    kind: firmographic
+    condition: {field: employees, op: lt, value: 500}
+    action: exclude
+  - name: IT or software vendor
+    kind: firmographic
+    condition: {field: industry_ids, op: intersects, value: [it_services, software]}
+    action: flag
+  - name: In financial distress
+    kind: signal
+    condition: {question_key: ia_distress, min_strength: 0.6}
+    action: cap
+    cap_value: 35
+
+questions:
+  - key: ia_cost
+    label: Cost reduction program
+    text: >-
+      Has the company announced a cost reduction, efficiency or profitability improvement program with
+      targets, amounts or deadlines?
+    category: cost_efficiency
+    polarity: positive
+    weight: high
+    source_types: [news, website, report]
+    recency_days: 365
+    keywords_seed:
+      en: [cost reduction, efficiency program, savings target, profitability improvement, operating costs, job cuts]
+      de: [Kostensenkung, Effizienzprogramm, Sparprogramm, Einsparziel, Kostenoptimierung, Stellenabbau]
+      fr: [réduction des coûts, programme d'efficacité, plan d'économies]
+
+  - key: ia_ai_projects
+    label: Automation & AI projects
+    text: >-
+      Is the company running or planning AI, RPA, agentic AI, intelligent document processing or process
+      mining initiatives in its own operations?
+    category: ai_automation
+    polarity: positive
+    weight: high
+    source_types: [news, website, report]
+    recency_days: 365
+    keywords_seed:
+      en: [agentic AI, robotic process automation, RPA, intelligent document processing, process mining, generative AI, automation]
+      de: [Automatisierung, KI, künstliche Intelligenz, Prozessautomatisierung, Process Mining]
+      fr: [automatisation, intelligence artificielle, IA générative, automatisation des processus]
+
+  - key: ia_hiring
+    label: Hiring automation talent
+    text: >-
+      Is the company hiring RPA developers, automation engineers, process excellence or business analysts,
+      or AI specialists?
+    category: hiring
+    polarity: positive
+    weight: high
+    source_types: [jobs]
+    recency_days: 90
+    keywords_seed:
+      en: [RPA, UiPath, automation, process mining, AI engineer, business analyst]
+      de: [Automatisierung, RPA, Prozessmanagement, KI]
+    job_titles:
+      - RPA Developer
+      - Automation Engineer
+      - Intelligent Automation Lead
+      - Process Excellence Manager
+      - Business Process Analyst
+      - Process Mining Analyst
+      - AI Engineer
+      - Machine Learning Engineer
+      - Prozessmanager
+      - Automatisierungsingenieur
+    negative_terms: [internship, intern, Praktikum, Werkstudent, apprenticeship, Ausbildung]
+
+  - key: ia_dt
+    label: Digital transformation
+    text: >-
+      Does the company have a digital transformation program that includes digitalizing or redesigning
+      business processes?
+    category: digital_transformation
+    polarity: positive
+    weight: medium
+    source_types: [website, report, news]
+    recency_days: 540
+    keywords_seed:
+      en: [digital transformation, digitalization, process digitization, strategy 2030, operating model]
+      de: [digitale Transformation, Digitalisierung, Digitalstrategie, Prozessdigitalisierung]
+      fr: [transformation numérique, digitalisation, stratégie numérique]
+
+  - key: ia_ssc
+    label: Shared services & consolidation
+    text: >-
+      Is the company consolidating processes into shared service centers or global business services, or
+      restructuring its back office?
+    category: shared_services
+    polarity: positive
+    weight: medium
+    source_types: [news, website, report, jobs]
+    recency_days: 365
+    keywords_seed:
+      en: [shared service center, global business services, GBS, back office consolidation, finance transformation, administrative jobs]
+      de: [Shared Service Center, Konsolidierung, Backoffice, Verwaltung zentralisieren]
+      fr: [centre de services partagés, consolidation, back-office]
+
+  - key: ia_leaders
+    label: New operations or digital leader
+    text: >-
+      Was a new COO, CIO, CDO, CFO, or head of transformation, automation or process excellence appointed
+      in the last 12 months?
+    category: leadership_change
+    polarity: positive
+    weight: medium
+    source_types: [news, website]
+    recency_days: 365
+    keywords_seed:
+      en: [appointed, appoints, new chief operating officer, new CIO, chief digital officer, joins as]
+      de: [ernannt, neuer COO, neuer CIO, Vorstand, übernimmt die Leitung]
+      fr: [nommé, nomination, nouveau directeur des opérations, directeur digital]
+
+  - key: ia_erp
+    label: ERP or core system migration
+    text: >-
+      Is the company migrating its ERP or core systems (for example to SAP S/4HANA) or running a major IT
+      modernization?
+    category: tech_stack
+    polarity: positive
+    weight: medium
+    source_types: [jobs, news, report]
+    recency_days: 365
+    keywords_seed:
+      en: [SAP S/4HANA, ERP migration, core system modernization, cloud migration]
+      de: [S/4HANA, ERP-Einführung, Migration, IT-Modernisierung]
+    job_titles: [SAP S/4HANA Consultant, ERP Program Manager]
+
+  - key: ia_stack
+    label: Automation tools in use
+    text: >-
+      Do job postings or company materials mention automation tools such as UiPath, Automation Anywhere,
+      Blue Prism, Power Automate, Celonis or ServiceNow?
+    category: tech_stack
+    polarity: positive
+    weight: low
+    source_types: [jobs, website]
+    recency_days: 365
+    keywords_seed:
+      en: [UiPath, Automation Anywhere, Blue Prism, Power Automate, Celonis, ServiceNow, SS&C Blue Prism]
+
+  - key: ia_inhouse
+    label: Strong in-house automation team
+    text: >-
+      Does the company have a mature in-house automation or AI center of excellence, or a large own
+      automation team that builds solutions internally?
+    category: internal_capability
+    polarity: negative
+    weight: medium
+    source_types: [website, report, news, jobs]
+    recency_days: 730
+    keywords_seed:
+      en: [center of excellence, CoE, in-house team, own development, digital factory, AI lab]
+      de: [Center of Excellence, eigenes Team, Eigenentwicklung, Digital Factory]
+
+  - key: ia_partner
+    label: Existing automation partner
+    text: >-
+      Has the company publicly named a strategic automation or AI vendor or partner with a long-term
+      contract?
+    category: tech_partners
+    polarity: negative
+    weight: medium
+    source_types: [news, website]
+    recency_days: 730
+    keywords_seed:
+      en: [strategic partnership, selects, multi-year agreement, partner, awarded contract]
+      de: [strategische Partnerschaft, beauftragt, mehrjähriger Vertrag]
+      fr: [partenariat stratégique, contrat pluriannuel]
+
+  - key: ia_distress
+    label: Spending blockers
+    text: >-
+      Is the company in insolvency, under a hiring freeze in IT, or selling off large parts of the business?
+    category: distress
+    polarity: negative
+    weight: high
+    source_types: [news]
+    recency_days: 365
+    keywords_seed:
+      en: [insolvency, bankruptcy, hiring freeze, restructuring, divestment, profit warning]
+      de: [Insolvenz, Einstellungsstopp, Sanierung, Verkauf, Gewinnwarnung]
+      fr: [insolvabilité, faillite, gel des embauches, restructuration, cession]
