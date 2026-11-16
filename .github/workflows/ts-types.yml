@@ -36,10 +36,11 @@ jobs:
         run: npx --yes openapi-typescript@7.13.0 ../../openapi.json -o index.d.ts
 
       - name: Set version
-        # major.minor from info.version in openapi.json, patch = CI run number
+        # major.minor from info.version in openapi.json, patch = CI run number + 100.
+        # The offset skips 0.1.1–0.1.11, already published from the previous repo (backend-old).
         run: |
           base=$(node -p "require('../../openapi.json').info.version.split('.').slice(0,2).join('.')")
-          npm version --no-git-tag-version "${base}.${GITHUB_RUN_NUMBER}"
+          npm version --no-git-tag-version "${base}.$((GITHUB_RUN_NUMBER + 100))"
 
       - name: Publish
         run: npm publish
