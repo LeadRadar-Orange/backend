@@ -55,3 +55,35 @@ def test_users_admin_access_control(
     admin_res = client.get("/api/v1/auth/users", headers=admin_headers)
     assert admin_res.status_code == 200
     assert isinstance(admin_res.json(), list)
+
+
+def test_refresh_follows_the_user_row(client: TestClient, admin_headers: dict[str, str]) -> None:
+    """A refresh re-reads the user: a new role lands in the next token, a deactivated user gets 401."""
+    from uuid import uuid4
+
+    from leadradar_auth.security import decode_access_token
+
+    email = f"refresh-{uuid4().hex[:10]}@leadradar.ai"
+    created = client.post(
+        "/api/v1/auth/users",
+        json={"email": email, "password": "refresh-test-password", "role": "sales"},
+        headers=admin_headers,
+    )
+    assert created.status_code == 201, created.text
+    user_id = created.json()["id"]
+
+    login = client.post("/api/v1/auth/login", json={"email": email, "password": "refresh-test-password"})
+    assert login.status_code == 200, login.text
+    user_headers = {"Authorization": f"Bearer {login.json()['access']}"}
+    client.cookies.clear()  # the cookie would win over the admin's bearer token below
+
+    promoted = client.patch(f"/api/v1/auth/users/{user_id}", json={"role": "admin"}, headers=admin_headers)
+    assert promoted.status_code == 200, promoted.text
+    refreshed = client.post("/api/v1/auth/refresh", headers=user_headers)
+    assert refreshed.status_code == 200, refreshed.text
+    assert decode_access_token(refreshed.json()["access"])["role"] == "admin"
+    client.cookies.clear()
+
+    disabled = client.patch(f"/api/v1/auth/users/{user_id}", json={"is_active": False}, headers=admin_headers)
+    assert disabled.status_code == 200, disabled.text
+    assert client.post("/api/v1/auth/refresh", headers=user_headers).status_code == 401

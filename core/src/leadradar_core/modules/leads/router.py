@@ -474,6 +474,19 @@ async def leads_summary(
     )
 
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_text(value: str | None) -> str:
+    """A text cell that a spreadsheet will not run as a formula.
+
+    Company names and reasons come from imports and public pages; Excel and Google Sheets execute a cell
+    that starts with = + - @ (CSV injection), so such a value gets a leading apostrophe.
+    """
+    text = value or ""
+    return f"'{text}" if text.startswith(_CSV_FORMULA_PREFIXES) else text
+
+
 @router.get("/export.csv")
 async def export_leads_csv(
     principal: Annotated[Principal, Depends(get_current_principal)],
@@ -511,8 +524,8 @@ async def export_leads_csv(
         reasons_text = "; ".join(r.get("text", "") for r in (score.why_now or [])) if score else ""
         writer.writerow(
             [
-                company.name,
-                company.domain,
+                csv_text(company.name),
+                csv_text(company.domain),
                 company.country_code or "",
                 company.employees or "",
                 score.tier if score else "",
@@ -521,9 +534,9 @@ async def export_leads_csv(
                 float(score.intent) if score else "",
                 float(score.risk) if score else "",
                 score.disqualified if score else "",
-                reasons_text,
+                csv_text(reasons_text),
                 company.last_analyzed_at.isoformat() if company.last_analyzed_at else "",
-                "; ".join(_flags(score.rule_hits)) if score else "",
+                csv_text("; ".join(_flags(score.rule_hits))) if score else "",
                 signals_count,
                 new_signals_7d,
                 last_signal_at.isoformat() if last_signal_at else "",

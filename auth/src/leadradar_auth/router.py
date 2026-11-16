@@ -139,8 +139,17 @@ def create_auth_router(
     ) -> LoginResponse:
         service = AuthService(session)
         user = await service.get_by_id(principal.user_id)
-        if not user:
+        # A deactivated or deleted user must not be able to extend the session, and a role changed by an
+        # admin takes effect at the next refresh instead of living on in the old token.
+        if not user or not user.is_active:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+        principal = Principal(
+            user_id=user.id,
+            org_id=user.org_id,
+            email=user.email,
+            role=user.role,  # type: ignore[arg-type]
+            full_name=user.full_name,
+        )
         token = create_access_token(principal)
         response.set_cookie(
             key=auth_settings.COOKIE_NAME,
