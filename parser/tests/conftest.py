@@ -77,3 +77,17 @@ def no_parser_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests must not depend on the developer's .env / PARSER_* variables."""
     for key in ("PARSER_ADAPTERS", "PARSER_CACHE_DIR", "PARSER_HOST_RPS", "PARSER_MAX_CONCURRENCY"):
         monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def offline_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests never hit DNS: every name resolves to a public address.
+
+    test_http_private_network.py overrides this to make names resolve to private addresses.
+    """
+    import leadradar_parser.http as http_module
+
+    async def resolve(host: str) -> list[str]:
+        return ["93.184.215.14"]
+
+    monkeypatch.setattr(http_module, "_resolve", resolve)

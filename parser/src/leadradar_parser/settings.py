@@ -2,6 +2,7 @@ import os
 import sys
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -62,6 +63,22 @@ class ParserSettings(BaseSettings):
     crunchbase_api_key: str | None = Field(default=None, validation_alias="CRUNCHBASE_API_KEY")
     adzuna_app_id: str | None = Field(default=None, validation_alias="ADZUNA_APP_ID")
     adzuna_app_key: str | None = Field(default=None, validation_alias="ADZUNA_APP_KEY")
+
+    # The parser fetches URLs that come from users (company domains, CSV imports) and from crawled pages, so
+    # by default it refuses hosts that resolve to loopback, private, link-local or other non-public addresses
+    # (SSRF: cloud metadata at 169.254.169.254, the API, Postgres and Redis next to it). True only for local
+    # experiments against a site on your own network.
+    allow_private_hosts: bool = False
+
+    def trusted_private_hosts(self) -> set[str]:
+        """Hosts the operator configured on purpose (a self-hosted RSSHub), allowed even on a private network."""
+        hosts: set[str] = set()
+        base = self.env("RSSHUB_BASE_URL")
+        if base:
+            host = urlsplit(base if "://" in base else f"http://{base}").hostname
+            if host:
+                hosts.add(host.lower().rstrip("."))
+        return hosts
 
     def env(self, name: str) -> str | None:
         """A source credential: the process environment first, then the same key loaded from .env."""

@@ -1,4 +1,7 @@
 import asyncio
+import ipaddress
+import socket
+import time
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -93,6 +96,60 @@ def ensure_allowed_host(host: str) -> None:
         raise SourceBlocked(f"Requests to {host} are forbidden by source policy")
 
 
+# Names that never point at the public internet; anything else is judged by the addresses it resolves to.
+_PRIVATE_NAME_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa", ".intranet", ".corp")
+_ADDRESS_VERDICT_TTL_S = 300.0
+
+
+def is_public_address(address: str) -> bool:
+    """True for a globally routable unicast address; loopback, private, link-local, CGNAT etc. are not."""
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast
+
+
+async def _resolve(host: str) -> list[str]:
+    """Addresses the host resolves to; an empty list when it does not resolve (the request then fails anyway)."""
+    loop = asyncio.get_running_loop()
+    try:
+        infos = await loop.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError):
+        return []
+    return [str(info[4][0]) for info in infos]
+
+
+async def ensure_public_host(host: str, settings: ParserSettings) -> None:
+    """Refuse hosts on the server's own network (SSRF guard), checked before every request and redirect.
+
+    Company domains come from users and crawled links, so `localhost`, `10.0.0.5`, `169.254.169.254` (cloud
+    metadata) or a name that resolves to one of them must never be fetched. Numeric tricks such as
+    `2130706433` or `0x7f.1` resolve to loopback and are caught by the resolution check.
+    """
+    normalized = host.lower().rstrip(".").strip("[]")
+    if not normalized:
+        raise SourceBlocked("Request without a host")
+    if settings.allow_private_hosts or normalized in settings.trusted_private_hosts():
+        return
+    try:
+        ipaddress.ip_address(normalized.split("%", 1)[0])
+        literal = True
+    except ValueError:
+        literal = False
+    if literal:
+        if not is_public_address(normalized):
+            raise SourceBlocked(f"Requests to non-public address {normalized} are forbidden")
+        return
+    if normalized == "localhost" or normalized.endswith(_PRIVATE_NAME_SUFFIXES):
+        raise SourceBlocked(f"Requests to local host {normalized} are forbidden")
+    for address in await _resolve(normalized):
+        if not is_public_address(address):
+            raise SourceBlocked(f"{normalized} resolves to non-public address {address}")
+
+
 def shared_lock(name: str) -> asyncio.Lock:
     """A process-wide lock per event loop (module-level asyncio locks break across loops)."""
     loop = asyncio.get_running_loop()
@@ -109,11 +166,21 @@ class _PoliteTransport(httpx.AsyncBaseTransport):
             lambda: AsyncLimiter(1, 1 / rps) if rps < 1 else AsyncLimiter(rps, 1)
         )
         self._slots = asyncio.Semaphore(max(1, settings.max_concurrency))
+        self._settings = settings
+        self._public_until: dict[str, float] = {}  # host -> monotonic deadline of its "public" verdict
         self.requests_sent = 0
+
+    async def _ensure_public(self, host: str) -> None:
+        now = time.monotonic()
+        if self._public_until.get(host, 0.0) > now:
+            return
+        await ensure_public_host(host, self._settings)
+        self._public_until[host] = now + _ADDRESS_VERDICT_TTL_S
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         host = request.url.host
         ensure_allowed_host(host)
+        await self._ensure_public(host)  # here, not in HttpClient: redirects pass through this layer too
         async with self._limiters[host], self._slots:
             self.requests_sent += 1
             response = await self._inner.handle_async_request(request)

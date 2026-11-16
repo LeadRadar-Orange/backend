@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from ..contracts import CollectPlan, Document, RateLimit, ResolvedCompany
 from ..errors import ParserError
-from ..http import HttpClient, is_blocked_host
+from ..http import HttpClient, ensure_public_host, is_blocked_host
 from ..normalize import canonicalize_url, utc_datetime
 from .common import extract_page, make_document
 
@@ -52,7 +52,12 @@ class PlaywrightAdapter:
             browser = await playwright.chromium.launch(headless=True, args=["--disable-dev-shm-usage"])
             try:
                 context = await browser.new_context(user_agent=http.settings.user_agent)
-                await context.route("**/*", _abort_blocked_hosts)
+                settings = http.settings
+
+                async def guard(route, request) -> None:  # type: ignore[no-untyped-def]
+                    await _abort_blocked_hosts(route, request, settings)
+
+                await context.route("**/*", guard)
                 page = await context.new_page()
                 for url in targets:
                     try:
@@ -89,8 +94,18 @@ class PlaywrightAdapter:
                 await browser.close()
 
 
-async def _abort_blocked_hosts(route, request) -> None:  # type: ignore[no-untyped-def]
-    if is_blocked_host(urlsplit(request.url).hostname or ""):
-        await route.abort()
-    else:
+async def _abort_blocked_hosts(route, request, settings) -> None:  # type: ignore[no-untyped-def]
+    parts = urlsplit(request.url)
+    if parts.scheme in {"data", "blob", "about"}:  # in-page resources, no network
         await route.continue_()
+        return
+    host = parts.hostname or ""
+    if is_blocked_host(host):
+        await route.abort()
+        return
+    try:
+        await ensure_public_host(host, settings)  # the browser must not reach the server's network either
+    except ParserError:
+        await route.abort()
+        return
+    await route.continue_()
