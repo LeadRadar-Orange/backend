@@ -6,7 +6,6 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 import respx
-from conftest import fixture_bytes, fixture_json, make_company, make_plan
 from leadradar_parser import (
     AtsRef,
     CompanyRef,
@@ -16,6 +15,7 @@ from leadradar_parser import (
     collect,
     resolve_company,
 )
+from parser_helpers import fixture_bytes, fixture_json, make_company, make_plan
 
 NO_ROBOTS = httpx.Response(404)
 GLEIF = "https://api.gleif.org/api/v1"
@@ -177,7 +177,7 @@ async def test_reports_finds_pdf_on_ir_page_and_keeps_keyword_pages_with_neighbo
 
 @respx.mock
 async def test_reports_size_limit_becomes_source_error(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    from conftest import make_settings
+    from parser_helpers import make_settings
 
     settings = make_settings(tmp_path, adapters=["reports"], reports_max_pdf_mb=0.001)
     respx.get("https://example.com/robots.txt").mock(return_value=NO_ROBOTS)
@@ -431,7 +431,7 @@ def test_default_user_agent_is_an_identifiable_bot_with_contact(monkeypatch: pyt
 
 
 async def test_http_client_sends_the_bot_user_agent(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    from conftest import make_settings
+    from parser_helpers import make_settings
 
     seen: list[str] = []
 
@@ -491,8 +491,8 @@ async def test_rsshub_queries_come_from_search_name_and_topics(
 
 
 async def test_download_stops_a_body_without_content_length_at_the_limit(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    from conftest import make_settings
     from leadradar_parser.errors import SourceTooLarge
+    from parser_helpers import make_settings
 
     sent: list[int] = []
 

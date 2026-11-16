@@ -5,10 +5,10 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
-from conftest import make_company, make_plan, make_settings
 from leadradar_parser import CollectPlan, Document, HttpClient, RateLimit, ResolvedCompany, collect
 from leadradar_parser.adapters.common import make_document
 from leadradar_parser.errors import SourceRateLimited
+from parser_helpers import make_company, make_plan, make_settings
 
 LIMIT = RateLimit(requests=1, per_seconds=1)
 

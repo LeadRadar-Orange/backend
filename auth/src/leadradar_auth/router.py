@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from leadradar_auth.dependencies import get_current_principal, require_roles
+from leadradar_auth.dependencies import configure_user_lookup, get_current_principal, require_roles
 from leadradar_auth.schemas import (
     LoginIn,
     LoginResponse,
@@ -65,6 +65,7 @@ def reset_login_rate_limit() -> None:
 def create_auth_router(
     get_session: Callable[[], AsyncIterator[AsyncSession]],
 ) -> APIRouter:
+    configure_user_lookup(get_session)
     router = APIRouter(prefix="/auth", tags=["auth"])
 
     @router.post("/login", response_model=LoginResponse)

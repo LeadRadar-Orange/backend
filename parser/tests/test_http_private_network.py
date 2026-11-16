@@ -4,9 +4,9 @@ from pathlib import Path
 
 import httpx
 import pytest
-from conftest import make_settings
 from leadradar_parser.errors import SourceBlocked
 from leadradar_parser.http import HttpClient, is_public_address
+from parser_helpers import make_settings
 
 
 def _no_network(request: httpx.Request) -> httpx.Response:

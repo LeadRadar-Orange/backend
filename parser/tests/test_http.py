@@ -4,10 +4,10 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
-from conftest import make_settings
 from leadradar_parser import ParserSettings, create_http_client
 from leadradar_parser.errors import RobotsDenied, SourceBlocked, SourceRateLimited
 from leadradar_parser.http import HttpClient
+from parser_helpers import make_settings
 
 
 async def test_http_blocklist_rejects_before_network(tmp_path: Path) -> None:

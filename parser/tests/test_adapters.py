@@ -4,13 +4,13 @@ import json
 import httpx
 import pytest
 import respx
-from conftest import fixture_bytes, fixture_json, fixture_text, make_company, make_plan
 from leadradar_parser import HttpClient, collect
 from leadradar_parser.adapters.jobs_ats import JobsAtsAdapter
 from leadradar_parser.adapters.jobs_careers_html import CareersHtmlAdapter
 from leadradar_parser.adapters.news_gdelt import GDELT_URL, GdeltAdapter
 from leadradar_parser.adapters.web_site import WebsiteAdapter, page_kind
 from leadradar_parser.errors import SourceRateLimited
+from parser_helpers import fixture_bytes, fixture_json, fixture_text, make_company, make_plan
 
 NO_ROBOTS = httpx.Response(404)
 

@@ -87,3 +87,48 @@ def test_refresh_follows_the_user_row(client: TestClient, admin_headers: dict[st
     disabled = client.patch(f"/api/v1/auth/users/{user_id}", json={"is_active": False}, headers=admin_headers)
     assert disabled.status_code == 200, disabled.text
     assert client.post("/api/v1/auth/refresh", headers=user_headers).status_code == 401
+
+
+def test_deactivation_and_role_change_apply_to_the_current_token(
+    client: TestClient, admin_headers: dict[str, str]
+) -> None:
+    """The token a user already holds follows the user row: no waiting for it to expire."""
+    from uuid import uuid4
+
+    email = f"active-{uuid4().hex[:10]}@leadradar.ai"
+    created = client.post(
+        "/api/v1/auth/users",
+        json={"email": email, "password": "active-test-password", "role": "admin"},
+        headers=admin_headers,
+    )
+    assert created.status_code == 201, created.text
+    user_id = created.json()["id"]
+    login = client.post("/api/v1/auth/login", json={"email": email, "password": "active-test-password"})
+    assert login.status_code == 200, login.text
+    user_headers = {"Authorization": f"Bearer {login.json()['access']}"}
+    client.cookies.clear()  # the cookie would win over the bearer tokens below
+
+    assert client.get("/api/v1/auth/users", headers=user_headers).status_code == 200
+
+    demoted = client.patch(f"/api/v1/auth/users/{user_id}", json={"role": "sales"}, headers=admin_headers)
+    assert demoted.status_code == 200, demoted.text
+    assert client.get("/api/v1/auth/users", headers=user_headers).status_code == 403
+    assert client.get("/api/v1/auth/me", headers=user_headers).json()["role"] == "sales"
+
+    disabled = client.patch(f"/api/v1/auth/users/{user_id}", json={"is_active": False}, headers=admin_headers)
+    assert disabled.status_code == 200, disabled.text
+    assert client.get("/api/v1/auth/me", headers=user_headers).status_code == 401
+    assert client.get("/api/v1/leads", headers=user_headers).status_code == 401
+
+
+def test_token_of_a_missing_user_is_refused(client: TestClient) -> None:
+    """A validly signed token whose user row does not exist (deleted, or minted elsewhere) gets 401."""
+    from uuid import uuid4
+
+    import leadradar_auth.security as auth_security
+
+    ghost = Principal(
+        user_id=uuid4(), org_id=settings.DEFAULT_ORG_ID, email="ghost@leadradar.ai", role="admin"
+    )
+    token = auth_security.create_access_token_without_user(ghost)
+    assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code == 401

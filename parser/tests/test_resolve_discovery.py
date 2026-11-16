@@ -1,12 +1,12 @@
 import httpx
 import pytest
 import respx
-from conftest import fixture_json
 from leadradar_parser import CompanyRef, DiscoveryQuery, HttpClient
 from leadradar_parser.discovery import discover
 from leadradar_parser.errors import SourceRequestFailed
 from leadradar_parser.resolve import detect_ats, extract_emails, extract_logo, extract_phones, resolve_company
 from leadradar_parser.wikidata import API_URL, QLEVER_URL, SPARQL_URL, resolve_firmographics
+from parser_helpers import fixture_json
 
 
 @pytest.mark.parametrize(

@@ -2,10 +2,10 @@ import json
 from pathlib import Path
 
 import pytest
-from conftest import make_company
 from leadradar_parser import CollectResult, CompanyCandidate, Document
 from leadradar_parser.adapters.common import make_document
 from leadradar_parser.cli import app
+from parser_helpers import make_company
 from typer.testing import CliRunner
 
 runner = CliRunner()
