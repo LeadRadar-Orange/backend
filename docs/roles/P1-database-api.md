@@ -22,20 +22,8 @@
 | Сиды: пресеты, демо-компании, пользователи | `lr seed` |
 | Сервер за Cloudflare, резервный дамп БД | compose + cloudflared |
 
-**Не твоё:** как собирать данные (P2), промпты и формула скоринга (P3), экраны (F1, F2).
+**Не твоё:** как собирать данные (`parser`), промпты и формула скоринга (`ai`), экраны (`frontend`).
 Твоя работа — вызвать их публичные функции и сохранить результат.
-
----
-
-## 2. Первые 2 часа (M0)
-
-1. Корневой `pyproject.toml`: workspace-members `parser`, `ai`, `auth`, `core`; ruff, pytest,
-   import-linter (контракты — [BACKEND.md](../../BACKEND.md) §1.5).
-2. `docker-compose.yml` с `postgres` (`pgvector/pgvector:pg16`) и `redis:7-alpine` + healthchecks.
-3. Скелет `leadradar-core`: `create_app()`, `settings.py`, `/health`, `/health/ready`, structlog.
-4. CI: ruff + pytest + lint-imports.
-5. Корневой `CLAUDE.md` (≤ 20 строк): команды, ссылки на ARCHITECTURE и SPEC, правило «тесты без сети».
-6. Договориться с P3 о портах (`Collector`, `AnalysisStore`, `ProgressSink`) — [ai/SPEC.md](../../ai/SPEC.md) §1.4.3.
 
 ---
 
@@ -72,13 +60,9 @@ Postgres 16 + pgvector. Три схемы: `core` (ты), `auth` (пакет aut
 
 ## 4. API (в порядке, в котором его ждёт фронт)
 
-| Когда | Что отдать | Кто ждёт |
-|---|---|---|
-| H4 | Первый `openapi.json`: auth, meta, services, questions, companies (пусть с заглушками) | F1, F2 — генерируют клиент и моки |
-| H8 | Рабочие auth, config CRUD, companies CRUD, `POST /runs`, `GET /runs/{id}` | F1, F2 |
-| H11 | SSE `/runs/{id}/events`, `GET /leads`, `GET /leads/{id}` на реальных данных DHL | F1 |
-| H12–H24 | discovery, импорт CSV, scoring-profile + пересчёт, quality, documents | F2, F1 |
-| **H24** | **Заморозка OpenAPI.** Дальше менять только по согласию F1 и F2 | все |
+Поверхность API: auth, meta, services, questions, companies, `POST /runs`, `GET /runs/{id}`,
+SSE `/runs/{id}/events`, `GET /leads`, discovery, импорт CSV, scoring-profile, quality, documents.
+Снимок `openapi.json` меняется только вместе с роутерами.
 
 После любого изменения API: `lr export-openapi` → коммит `openapi.json` → сообщить фронту
 (`npm run sync:api && npm run gen:api` у них).
@@ -125,20 +109,6 @@ PyJWT + `pwdlib[argon2]`; cookie `lr_session` (`HttpOnly; Secure; SameSite=Lax`)
 
 ---
 
-## 8. План по часам
-
-| Окно | Что делаешь | Результат |
-|---|---|---|
-| H0–H2 | Workspace, compose, скелет core, CI, CLAUDE.md | `docker compose up postgres redis`, `/health` = ok |
-| H2–H8 | Миграции шаги 1–7, auth, config CRUD, companies CRUD, meta | OpenAPI на H4 и H8 |
-| H8–H12 | Taskiq worker, адаптеры, runs API, SSE, деплой | **H11: DHL end-to-end на сервере** |
-| H12–H24 | Discovery, импорт CSV, профиль скоринга + пересчёт, leads, quality, сиды | **H24: заморозка OpenAPI** |
-| H24–H32 | Пакетный прогон 40–60 демо-компаний вместе с P2, следить за квотами Gemini | Данные для демо |
-| H32–H40 | Тесты, cron-обновление (P1), CSV-экспорт (P1), финальный деплой, дамп | Code freeze на H40 |
-| H36–H44 | Надстройки, если ядро готово: алерты, HubSpot | За feature-флагами |
-
----
-
 ## 9. Готово, когда
 
 - [ ] `docker compose up -d` — всё healthy; миграции накатываются на пустую БД.
@@ -159,10 +129,3 @@ PyJWT + `pwdlib[argon2]`; cookie `lr_session` (`HttpOnly; Secure; SameSite=Lax`)
 - Молча поменял схему ответа — у фронта сломалась генерация. Сначала предупреди.
 - Секреты в репозитории. `.env` только локально и на сервере.
 
-## 11. Промпт для Claude Code
-
-```text
-Контекст: @ARCHITECTURE.md §4.6–4.7, @core/SPEC.md §1.4.3.
-Задача: CO-02 — модели SQLAlchemy и миграция Alembic для таблиц шага 4 (document, document_chunk, extraction_state).
-Вне рамок: API, адаптеры. Проверка: `alembic upgrade head` на пустой БД и `uv run pytest -k models`. Сначала план.
-```

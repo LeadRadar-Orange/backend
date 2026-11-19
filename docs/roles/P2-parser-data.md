@@ -19,20 +19,9 @@
 | Автопоиск компаний по ICP (Wikidata SPARQL) | `discovery.py` |
 | Справочники индустрий и стран | `data/industries.yaml`, `data/countries.yaml` |
 | CLI `lr-parser` и фикстуры для P3 | `cli.py`, `tests/fixtures/` |
-| Пакетный прогон демо-компаний вместе с P1 | H24–H32 |
+| Пакетный прогон компаний вместе с `core` | по готовности адаптеров |
 
-**Не твоё:** БД (документы сохраняет P1), анализ и LLM (P3). Пакет `parser` — чистая библиотека: без БД, без FastAPI, без LLM.
-
----
-
-## 2. Первые 2 часа (M0)
-
-1. Каркас пакета, `contracts.py` (контракты — [parser/SPEC.md](../../parser/SPEC.md) §1.4.2), `http.py`, CLI.
-2. **Проверить руками**, что живы эндпоинты (они неофициальные):
-   - GDELT: `https://api.gdeltproject.org/api/v2/doc/doc?query=%22DHL%22&mode=ArtList&format=json&maxrecords=10&timespan=7d`
-   - ATS 2–3 компаний: Greenhouse, Lever, Workday (эндпоинты — [parser/SPEC.md](../../parser/SPEC.md) §1.7.4).
-   - Wikidata SPARQL: простой запрос с корректным User-Agent.
-3. Если какой-то ATS не отвечает, пометить его P1 и сказать P1.
+**Не твоё:** БД (документы сохраняет `core`), анализ и LLM (`ai`). Пакет `parser` — чистая библиотека: без БД, без FastAPI, без LLM.
 
 ---
 
@@ -56,19 +45,14 @@
 
 ## 4. Что ты отдаёшь другим и когда
 
-| Когда | Что | Кому |
-|---|---|---|
-| **H6** | JSONL-фикстуры: `dhl.jsonl`, `lufthansa.jsonl`, `sap.jsonl` (ловушка: компания-вендор), `orange.jsonl` (ловушка: омоним) — через `lr-parser collect --out` | P3: на них он отлаживает AI без интернета |
-| H8–H12 | Стабильные `resolve_company` и `collect` | P1: встраивает в worker |
-| H12–H24 | `discover()` и `industry_taxonomy()` | P1 → F2 (экран Discovery, выбор индустрий) |
-| H24–H32 | Починка адаптеров по логам пакетного прогона | вся команда |
-| H32–H40 | Статистика по источникам (сколько документов, ошибки) | F2 (страница Quality) |
+Публичные функции для `core`: `resolve_company`, `collect`, `discover`, `industry_taxonomy`.
+Фикстуры `dhl.jsonl`, `lufthansa.jsonl`, `sap.jsonl`, `orange.jsonl` собираются через `lr-parser collect --out`.
 
 Контракт `Document` менять только добавлением полей. Удалить или переименовать поле — только по согласию с P1 и P3.
 
 ---
 
-## 5. Качество данных — твой вклад в точность (25% оценки)
+## 5. Качество данных
 
 AI находит сигналы только в том, что ты принёс. Мусор на входе = ложные сигналы на выходе.
 
@@ -86,21 +70,8 @@ AI находит сигналы только в том, что ты принё�
 ## 6. Автопоиск по ICP
 
 `discover(countries, industries, employees_min)` → SPARQL к Wikidata ([parser/SPEC.md](../../parser/SPEC.md) §1.7.6) →
-кандидаты с доменом из «official website». В `industries.yaml` на H12–H14 заполнить QID Wikidata для каждой индустрии
+кандидаты с доменом из «official website». В `industries.yaml` заполнить QID Wikidata для каждой индустрии
 (1–3 QID, искать на wikidata.org). Id индустрий из списка в SPEC §1.7.7 менять нельзя: на них ссылаются пресеты P3.
-
----
-
-## 7. План по часам
-
-| Окно | Что делаешь | Результат |
-|---|---|---|
-| H0–H2 | Каркас, контракты, HTTP-слой, CLI, ручная проверка эндпоинтов | Список рабочих источников |
-| H2–H8 | website, gdelt, jobs_ats (Greenhouse, Lever, Workday, Personio), wikidata, нормализация | **H6: фикстуры для P3** |
-| H8–H12 | resolve (карьера и ATS), встраивание в worker вместе с P1 | DHL собирается из worker |
-| H12–H24 | discovery + таксономия, остальные ATS, careers_html; P1: google_news, hibp, reports, gleif | Discovery работает в UI |
-| H24–H32 | Пакетный прогон демо с P1, починка по логам; P1: rss, newsapi, adzuna | ≥ 40 компаний собраны |
-| H32–H40 | Тесты адаптеров, статистика источников, README пакета | — |
 
 ---
 
@@ -124,12 +95,3 @@ AI находит сигналы только в том, что ты принё�
 - Нет даты или неверная дата (дата сбора вместо даты публикации) → неверная свежесть сигнала.
 - Скрейпинг «чуть-чуть LinkedIn» — нет. Решение по условиям не должно от него зависеть.
 
-## 10. Промпт для Claude Code
-
-```text
-Контекст: @ARCHITECTURE.md §4.4, @parser/SPEC.md §1.4 и §1.7.2.
-Задача: PR-03 — адаптер GDELT. Вне рамок: другие адаптеры, БД.
-Ограничения: глобально 1 запрос / 5 с, на 429 — backoff 60 с и пауза источника 15 мин, в тестах только respx-фикстуры.
-Проверка: `uv run --package leadradar-parser pytest -k gdelt`, затем
-`uv run lr-parser collect --domain dhl.com --name "DHL Group" --sources news --since 30d` — покажи 5 первых строк. Сначала план.
-```
