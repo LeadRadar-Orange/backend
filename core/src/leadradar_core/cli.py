@@ -8,8 +8,8 @@ import typer
 from leadradar_auth.schemas import UserCreate
 from leadradar_auth.service import AuthService
 
-from leadradar_core.db.models import Org
 from leadradar_core.db.session import async_session_factory
+from leadradar_core.modules.accounts.orgs import create_organization, ensure_default_organization
 from leadradar_core.modules.config.models import (
     Service,
 )
@@ -53,15 +53,8 @@ async def _seed_presets(session, org_id: UUID, preset_keys: list[str]) -> dict[s
 async def _run_seed(presets: str) -> None:
     async with async_session_factory() as session:
         # 1. Seed Default Org
-        org = await session.get(Org, settings.DEFAULT_ORG_ID)
-        if not org:
-            org = Org(
-                id=settings.DEFAULT_ORG_ID,
-                org_id=settings.DEFAULT_ORG_ID,
-                name="LeadRadar Main Org",
-            )
-            session.add(org)
-            await session.commit()
+        org, created = await ensure_default_organization(session)
+        if created:
             typer.echo(f"Created default organization: {org.name} ({org.id})")
         else:
             typer.echo(f"Default organization already exists: {org.name}")
@@ -106,6 +99,24 @@ def seed(
 ) -> None:
     """Seed initial data: the organization, admin/sales users and preset services."""
     asyncio.run(_run_seed(presets))
+
+
+async def _create_org(name: str) -> None:
+    async with async_session_factory() as session:
+        org = await create_organization(session, name)
+        typer.echo(f"Organization created: {org.name} (id: {org.id})")
+
+
+@app.command("create-org")
+def create_org_command(
+    name: str = typer.Option(..., "--name", "-n", help="Organization display name"),
+) -> None:
+    """Create a new empty organization account."""
+    try:
+        asyncio.run(_create_org(name))
+    except Exception as exc:
+        typer.echo(f"Error creating organization: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
 
 
 if __name__ == "__main__":

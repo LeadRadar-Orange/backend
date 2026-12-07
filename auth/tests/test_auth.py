@@ -1,12 +1,15 @@
+from datetime import UTC, datetime
 from uuid import uuid4
 
-from leadradar_auth.schemas import Principal
+import pytest
+from leadradar_auth.schemas import LoginIn, Principal, UserOut, UserUpdate
 from leadradar_auth.security import (
     create_access_token,
     decode_access_token,
     hash_password,
     verify_password,
 )
+from pydantic import ValidationError
 
 
 def test_password_hashing():
@@ -47,3 +50,32 @@ def test_insecure_jwt_secret_reason():
     assert insecure_jwt_secret_reason("") == "empty"
     assert insecure_jwt_secret_reason("x" * 31) is not None
     assert insecure_jwt_secret_reason("a3f1" * 16) is None
+
+
+def test_login_ignores_client_org_and_user_update_forbids_org():
+    login = LoginIn.model_validate(
+        {
+            "email": "user@leadradar.ai",
+            "password": "secret",
+            "org_id": str(uuid4()),
+            "org": str(uuid4()),
+        }
+    )
+    assert not hasattr(login, "org_id")
+    assert not hasattr(login, "org")
+
+    with pytest.raises(ValidationError):
+        UserUpdate.model_validate({"org_id": str(uuid4())})
+
+    org_id = uuid4()
+    user_id = uuid4()
+    out = UserOut(
+        id=user_id,
+        org_id=org_id,
+        email="user@leadradar.ai",
+        full_name="Test User",
+        role="sales",
+        is_active=True,
+        last_login_at=datetime.now(UTC),
+    )
+    assert out.org_id == org_id

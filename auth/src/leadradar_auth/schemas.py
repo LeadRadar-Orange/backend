@@ -29,6 +29,7 @@ class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    org_id: UUID
     email: EmailStr
     full_name: str | None = None
     role: Role

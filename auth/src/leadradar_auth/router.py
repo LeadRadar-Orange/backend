@@ -218,9 +218,9 @@ def create_auth_router(
         session: Annotated[AsyncSession, Depends(get_session)],
     ) -> UserOut:
         service = AuthService(session)
-        user_in.org_id = principal.org_id
+        scoped_user = user_in.model_copy(update={"org_id": principal.org_id})
         try:
-            user = await service.create_user(user_in)
+            user = await service.create_user(scoped_user)
             return UserOut.model_validate(user)
         except ValueError as e:
             raise HTTPException(
