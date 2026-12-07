@@ -78,7 +78,7 @@ def fit_score(
     elif total_weight == 0.0:
         fit = 100.0
     else:
-        fit = floor + (100.0 - floor) * (matched_weight / total_weight)
+        fit = floor + (100.0 - floor) * matched_weight / total_weight
 
     fit *= (1.0 - unknown_penalty) ** len(unknown_must_have_fields)
     return FitResult(fit=fit, must_have_passed=must_have_passed, details=details, data_gaps=gaps)
