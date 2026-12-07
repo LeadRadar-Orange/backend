@@ -85,6 +85,8 @@ async def record_revision(
     session.add(rev)
     await session.flush()
     service = await session.get(Service, service_id)
+    if service is not None and service.org_id != principal.org_id:
+        service = None
     emit_event(
         session,
         principal.org_id,
@@ -111,17 +113,22 @@ def _state(score: LeadScore) -> str:
     return "disqualified" if score.disqualified else score.tier
 
 
-async def lead_snapshot(session: AsyncSession, service_id: UUID) -> dict[UUID, tuple[str, float]]:
+async def lead_snapshot(
+    session: AsyncSession, org_id: UUID, service_id: UUID
+) -> dict[UUID, tuple[str, float]]:
     """company_id → (tier or 'disqualified', priority) of the current lead scores of the service."""
     await session.flush()
     rows = await session.execute(
-        select(LeadScore).where(LeadScore.service_id == service_id, LeadScore.is_current.is_(True))
+        select(LeadScore).where(
+            LeadScore.org_id == org_id, LeadScore.service_id == service_id, LeadScore.is_current.is_(True)
+        )
     )
     return {s.company_id: (_state(s), float(s.priority)) for s in rows.scalars()}
 
 
 async def impact_diff(
     session: AsyncSession,
+    org_id: UUID,
     before: dict[UUID, tuple[str, float]],
     after: dict[UUID, tuple[str, float]],
 ) -> dict[str, Any]:
@@ -143,7 +150,9 @@ async def impact_diff(
     names = dict(
         (
             await session.execute(
-                select(Company.id, Company.name).where(Company.id.in_([m[0] for m in moved]))
+                select(Company.id, Company.name).where(
+                    Company.org_id == org_id, Company.id.in_([m[0] for m in moved])
+                )
             )
         ).all()
     )

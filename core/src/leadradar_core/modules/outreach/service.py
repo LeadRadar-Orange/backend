@@ -117,7 +117,7 @@ async def run_job(session: AsyncSession, job_id: UUID, llm: ai.LLMClient) -> str
     try:
         company = await session.get(Company, job.company_id)
         service = await session.get(Service, job.service_id) if job.service_id else None
-        if company is None or service is None:
+        if company is None or service is None or company.org_id != job.org_id or service.org_id != job.org_id:
             raise LookupError("The company or the service no longer exists")
         bundle = await load_bundle(session, service)
         rows = (
@@ -142,6 +142,7 @@ async def run_job(session: AsyncSession, job_id: UUID, llm: ai.LLMClient) -> str
                 select(LeadScore.hook).where(
                     LeadScore.company_id == job.company_id,
                     LeadScore.service_id == service.id,
+                    LeadScore.org_id == job.org_id,
                     LeadScore.is_current.is_(True),
                 )
             )

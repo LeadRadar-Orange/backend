@@ -240,14 +240,12 @@ def create_auth_router(
         session: Annotated[AsyncSession, Depends(get_session)],
     ) -> UserOut:
         service = AuthService(session)
-        user = await service.get_by_id(id)
-        if not user or user.org_id != principal.org_id:
+        updated = await service.update_user(id, update_in, org_id=principal.org_id)
+        if not updated:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="User not found",
             )
-
-        updated = await service.update_user(id, update_in)
         return UserOut.model_validate(updated)
 
     return router

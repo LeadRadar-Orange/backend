@@ -143,7 +143,7 @@ async def list_notifications(
         .scalars()
         .all()
     )
-    return await notifications_out(session, principal.user_id, rows)
+    return await notifications_out(session, principal.org_id, principal.user_id, rows)
 
 
 @router.get("/notifications/unread-count", response_model=UnreadCountOut)
@@ -192,7 +192,7 @@ async def mark_read(
         row.read_at = datetime.now(UTC)
         await session.commit()
         await session.refresh(row)
-    return (await notifications_out(session, principal.user_id, [row]))[0]
+    return (await notifications_out(session, principal.org_id, principal.user_id, [row]))[0]
 
 
 # --- company watch -----------------------------------------------------------------------------

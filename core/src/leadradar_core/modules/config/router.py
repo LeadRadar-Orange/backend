@@ -194,7 +194,12 @@ async def apply_preset(
     await session.refresh(service)
     if created:
         for q in (
-            await session.execute(select(SignalQuestion).where(SignalQuestion.service_id == service.id))
+            await session.execute(
+                select(SignalQuestion).where(
+                    SignalQuestion.service_id == service.id,
+                    SignalQuestion.org_id == principal.org_id,
+                )
+            )
         ).scalars():
             await enqueue_expand(q.id)
     return ServiceOut.model_validate(service)
@@ -243,6 +248,7 @@ async def list_questions(
     principal: Annotated[Principal, Depends(get_current_principal)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> list[SignalQuestionOut]:
+    await _get_service(session, principal, id)
     stmt = select(SignalQuestion).where(
         SignalQuestion.service_id == id, SignalQuestion.org_id == principal.org_id
     )
@@ -267,7 +273,11 @@ async def create_question(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Service not found")
     existing = (
         await session.execute(
-            select(SignalQuestion.id).where(SignalQuestion.service_id == id, SignalQuestion.key == q_in.key)
+            select(SignalQuestion.id).where(
+                SignalQuestion.service_id == id,
+                SignalQuestion.org_id == principal.org_id,
+                SignalQuestion.key == q_in.key,
+            )
         )
     ).scalar_one_or_none()
     if existing is not None:
@@ -345,10 +355,10 @@ async def preview_question(
     needs a new analysis to find other evidence: `requires_reanalysis` is set and the leads look unchanged.
     """
     q = await _get_question(session, principal, id)
-    before = await tuning.lead_snapshot(session, q.service_id)
+    before = await tuning.lead_snapshot(session, principal.org_id, q.service_id)
     meaning_changed, _ = await _apply_question(session, principal, q, q_in.model_dump(exclude_unset=True))
-    after = await tuning.lead_snapshot(session, q.service_id)
-    diff = await tuning.impact_diff(session, before, after)
+    after = await tuning.lead_snapshot(session, principal.org_id, q.service_id)
+    diff = await tuning.impact_diff(session, principal.org_id, before, after)
     await session.rollback()
     return ImpactPreview(**diff, requires_reanalysis=meaning_changed)
 
@@ -364,8 +374,8 @@ async def delete_question(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> None:
     """Soft delete: the question stops counting, its signals and history stay (rescored in one transaction)."""
-    q = await session.get(SignalQuestion, id)
-    if q and q.org_id == principal.org_id and q.is_active:
+    q = await _get_question(session, principal, id)
+    if q.is_active:
         before = tuning.question_snapshot(q)
         q.is_active = False
         impact = await rescore_service(session, principal.org_id, q.service_id)
@@ -477,10 +487,10 @@ async def preview_icp(
     """What PUT /services/{id}/icp with this body would do to the leads (exact, no AI); nothing is saved."""
     validate_icp(icp_in)
     await _get_service(session, principal, id)
-    before = await tuning.lead_snapshot(session, id)
+    before = await tuning.lead_snapshot(session, principal.org_id, id)
     await _apply_icp(session, principal, id, await _get_icp(session, principal, id), icp_in.model_dump())
-    after = await tuning.lead_snapshot(session, id)
-    diff = await tuning.impact_diff(session, before, after)
+    after = await tuning.lead_snapshot(session, principal.org_id, id)
+    diff = await tuning.impact_diff(session, principal.org_id, before, after)
     await session.rollback()
     return ImpactPreview(**diff)
 
@@ -496,6 +506,7 @@ async def list_history(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> list[ConfigRevisionOut]:
     """Changes of the ICP and the questions of the service, newest first: who, what, what it did to the leads."""
+    await _get_service(session, principal, id)
     stmt = select(ConfigRevision).where(
         ConfigRevision.service_id == id, ConfigRevision.org_id == principal.org_id
     )
@@ -559,6 +570,7 @@ async def list_rules(
     principal: Annotated[Principal, Depends(get_current_principal)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> list[DisqualificationRuleOut]:
+    await _get_service(session, principal, id)
     stmt = select(DisqualificationRule).where(
         DisqualificationRule.service_id == id, DisqualificationRule.org_id == principal.org_id
     )
@@ -578,6 +590,7 @@ async def create_rule(
     principal: Annotated[Principal, Depends(get_current_principal)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> DisqualificationRuleOut:
+    await _get_service(session, principal, id)
     validate_rule(rule_in.kind, rule_in.condition, rule_in.action, rule_in.cap_value)
     rule = DisqualificationRule(
         org_id=principal.org_id,
@@ -632,11 +645,12 @@ async def delete_rule(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> None:
     rule = await session.get(DisqualificationRule, id)
-    if rule and rule.org_id == principal.org_id:
-        service_id = rule.service_id
-        await session.delete(rule)
-        await rescore_service(session, principal.org_id, service_id)
-        await session.commit()
+    if not rule or rule.org_id != principal.org_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Rule not found")
+    service_id = rule.service_id
+    await session.delete(rule)
+    await rescore_service(session, principal.org_id, service_id)
+    await session.commit()
 
 
 # --- Scoring Profile ---
@@ -673,6 +687,7 @@ async def put_scoring_profile(
     principal: Annotated[Principal, Depends(get_current_principal)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> RescoreResult:
+    await _get_service(session, principal, id)
     unknown = set(profile_in.params) - SCORING_PARAMS
     if unknown:
         raise HTTPException(

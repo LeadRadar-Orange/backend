@@ -16,8 +16,10 @@ class UserRepository:
         res = await self.session.execute(stmt)
         return res.scalar_one_or_none()
 
-    async def get_by_id(self, user_id: UUID) -> UserAccount | None:
+    async def get_by_id(self, user_id: UUID, *, org_id: UUID | None = None) -> UserAccount | None:
         stmt = select(UserAccount).where(UserAccount.id == user_id)
+        if org_id is not None:
+            stmt = stmt.where(UserAccount.org_id == org_id)
         res = await self.session.execute(stmt)
         return res.scalar_one_or_none()
 

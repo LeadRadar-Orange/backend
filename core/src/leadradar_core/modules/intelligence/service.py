@@ -28,7 +28,11 @@ async def current_scoring_profile(session: AsyncSession, service: Service) -> Sc
     profile = (
         await session.execute(
             select(ScoringProfile)
-            .where(ScoringProfile.service_id == service.id, ScoringProfile.is_current.is_(True))
+            .where(
+                ScoringProfile.service_id == service.id,
+                ScoringProfile.org_id == service.org_id,
+                ScoringProfile.is_current.is_(True),
+            )
             .order_by(ScoringProfile.version.desc())
             .limit(1)
         )
@@ -51,7 +55,7 @@ async def load_bundle(session: AsyncSession, service: Service) -> ai.ServiceBund
         (
             await session.execute(
                 select(SignalQuestion)
-                .where(SignalQuestion.service_id == service.id)
+                .where(SignalQuestion.service_id == service.id, SignalQuestion.org_id == service.org_id)
                 # stable order = stable prompt = LLM cache hits on repeat analyses (creation order = preset order)
                 .order_by(SignalQuestion.created_at, SignalQuestion.key)
             )
@@ -60,12 +64,17 @@ async def load_bundle(session: AsyncSession, service: Service) -> ai.ServiceBund
         .all()
     )
     icp = (
-        await session.execute(select(ICPProfile).where(ICPProfile.service_id == service.id))
+        await session.execute(
+            select(ICPProfile).where(ICPProfile.service_id == service.id, ICPProfile.org_id == service.org_id)
+        )
     ).scalar_one_or_none()
     rules = (
         (
             await session.execute(
-                select(DisqualificationRule).where(DisqualificationRule.service_id == service.id)
+                select(DisqualificationRule).where(
+                    DisqualificationRule.service_id == service.id,
+                    DisqualificationRule.org_id == service.org_id,
+                )
             )
         )
         .scalars()
@@ -99,7 +108,11 @@ async def rescore_service(session: AsyncSession, org_id: UUID, service_id: UUID)
     current = (
         (
             await session.execute(
-                select(LeadScore).where(LeadScore.service_id == service_id, LeadScore.is_current.is_(True))
+                select(LeadScore).where(
+                    LeadScore.service_id == service_id,
+                    LeadScore.org_id == org_id,
+                    LeadScore.is_current.is_(True),
+                )
             )
         )
         .scalars()
@@ -110,12 +123,20 @@ async def rescore_service(session: AsyncSession, org_id: UUID, service_id: UUID)
 
     company_ids = [s.company_id for s in current]
     companies = {
-        c.id: c for c in (await session.execute(select(Company).where(Company.id.in_(company_ids)))).scalars()
+        c.id: c
+        for c in (
+            await session.execute(
+                select(Company).where(Company.org_id == org_id, Company.id.in_(company_ids))
+            )
+        ).scalars()
     }
     signals: dict[UUID, list[ai.StoredSignal]] = defaultdict(list)
     rows = await session.execute(
         select(Signal).where(
-            Signal.service_id == service_id, Signal.company_id.in_(company_ids), Signal.status == "active"
+            Signal.service_id == service_id,
+            Signal.org_id == org_id,
+            Signal.company_id.in_(company_ids),
+            Signal.status == "active",
         )
     )
     for row in rows.scalars():
@@ -125,7 +146,11 @@ async def rescore_service(session: AsyncSession, org_id: UUID, service_id: UUID)
     previous_tier = {s.company_id: s.tier for s in current}
     await session.execute(
         update(LeadScore)
-        .where(LeadScore.service_id == service_id, LeadScore.is_current.is_(True))
+        .where(
+            LeadScore.service_id == service_id,
+            LeadScore.org_id == org_id,
+            LeadScore.is_current.is_(True),
+        )
         .values(is_current=False)
     )
     tier_changes = 0
@@ -167,7 +192,10 @@ async def rescore_company(
     bundle = await load_bundle(session, service)
     rows = await session.execute(
         select(Signal).where(
-            Signal.company_id == company_id, Signal.service_id == service_id, Signal.status == "active"
+            Signal.company_id == company_id,
+            Signal.service_id == service_id,
+            Signal.org_id == org_id,
+            Signal.status == "active",
         )
     )
     signals = [mapping.stored_signal(r) for r in rows.scalars()]
@@ -177,6 +205,7 @@ async def rescore_company(
         .where(
             LeadScore.company_id == company_id,
             LeadScore.service_id == service_id,
+            LeadScore.org_id == org_id,
             LeadScore.is_current.is_(True),
         )
         .values(is_current=False)

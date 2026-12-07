@@ -144,7 +144,9 @@ async def _stored_events(run_id: UUID, org_id: UUID, after: int) -> tuple[list[R
             .all()
         )
         run_status = (
-            await session.execute(select(AnalysisRun.status).where(AnalysisRun.id == run_id))
+            await session.execute(
+                select(AnalysisRun.status).where(AnalysisRun.id == run_id, AnalysisRun.org_id == org_id)
+            )
         ).scalar_one_or_none()
     return list(rows), run_status
 

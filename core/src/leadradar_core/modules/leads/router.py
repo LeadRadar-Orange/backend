@@ -173,7 +173,12 @@ def _signal_stats(org_id: UUID):
             func.max(signal_date).label("last_signal_at"),
         )
         .join(
-            SignalQuestion, and_(SignalQuestion.id == Signal.question_id, SignalQuestion.is_active.is_(True))
+            SignalQuestion,
+            and_(
+                SignalQuestion.id == Signal.question_id,
+                SignalQuestion.org_id == org_id,
+                SignalQuestion.is_active.is_(True),
+            ),
         )
         .where(Signal.org_id == org_id, Signal.status == "active")
         .group_by(Signal.company_id, Signal.service_id)
@@ -191,7 +196,12 @@ def _has_trend(org_id: UUID, kinds: list[str], min_strength: str | None):
     return (
         select(Signal.id)
         .join(
-            SignalQuestion, and_(SignalQuestion.id == Signal.question_id, SignalQuestion.is_active.is_(True))
+            SignalQuestion,
+            and_(
+                SignalQuestion.id == Signal.question_id,
+                SignalQuestion.org_id == org_id,
+                SignalQuestion.is_active.is_(True),
+            ),
         )
         .where(
             Signal.org_id == org_id,
@@ -239,7 +249,7 @@ def _leads_query(org_id: UUID, filters: LeadFilters, sort: str, user_id: UUID | 
     scored = latest_scored_event(org_id)
     signals_count = func.coalesce(stats.c.signals_count, 0)
     new_signals = func.coalesce(stats.c.new_signals_7d, 0)
-    watched = watched_expr(user_id, Company.id) if user_id is not None else literal(False)
+    watched = watched_expr(org_id, user_id, Company.id) if user_id is not None else literal(False)
     score_on = [
         LeadScore.company_id == Company.id,
         LeadScore.org_id == org_id,
@@ -274,7 +284,7 @@ def _leads_query(org_id: UUID, filters: LeadFilters, sort: str, user_id: UUID | 
         )
         .outerjoin(jobs, jobs.c.company_id == Company.id)
         .outerjoin(event, event.c.company_id == Company.id)
-        .outerjoin(event_run, event_run.id == event.c.run_id)
+        .outerjoin(event_run, and_(event_run.id == event.c.run_id, event_run.org_id == org_id))
         .outerjoin(scored, scored.c.company_id == Company.id)
         .where(Company.org_id == org_id)
     )
@@ -368,14 +378,25 @@ def _list_item(row: Any, filters: LeadFilters, trends: dict[tuple[UUID, UUID], l
     )
 
 
-async def _check_run(session: AsyncSession, org_id: UUID, run_id: UUID | None) -> None:
-    """?run_id= names one run explicitly: an unknown one is a 404, not an empty list."""
-    if run_id is not None:
+async def _check_runs(session: AsyncSession, org_id: UUID, run_ids: tuple[UUID, ...]) -> None:
+    """?run_id= / ?run_ids= name runs explicitly: any unknown or foreign id is a 404."""
+    unique_ids = tuple(dict.fromkeys(run_ids))
+    if not unique_ids:
+        return
+    found = await session.scalar(
+        select(func.count(AnalysisRun.id)).where(AnalysisRun.org_id == org_id, AnalysisRun.id.in_(unique_ids))
+    )
+    if (found or 0) != len(unique_ids):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+
+
+async def _check_service(session: AsyncSession, org_id: UUID, service_id: UUID | None) -> None:
+    if service_id is not None:
         exists = await session.scalar(
-            select(AnalysisRun.id).where(AnalysisRun.id == run_id, AnalysisRun.org_id == org_id)
+            select(Service.id).where(Service.id == service_id, Service.org_id == org_id)
         )
         if exists is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Service not found")
 
 
 def _flags(rule_hits: list[dict[str, Any]] | None) -> list[str]:
@@ -396,10 +417,12 @@ async def list_leads(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> PaginatedResponse[LeadListItem]:
-    await _check_run(session, principal.org_id, filters.run_id)
+    await _check_runs(session, principal.org_id, filters.run_ids)
     stmt = _leads_query(principal.org_id, filters, sort, principal.user_id)
     count_stmt = select(func.count()).select_from(stmt.order_by(None).subquery())
     total = (await session.execute(count_stmt)).scalar() or 0
+    if filters.service_id is not None and (total == 0 or bool(filters.run_ids)):
+        await _check_service(session, principal.org_id, filters.service_id)
 
     rows = (await session.execute(stmt.offset((page - 1) * page_size).limit(page_size))).all()
     trends = await _page_trends(
@@ -446,7 +469,12 @@ async def leads_summary(
             func.count(Signal.id).filter(Signal.detected_at >= cutoff).label("new_7d"),
         )
         .join(
-            SignalQuestion, and_(SignalQuestion.id == Signal.question_id, SignalQuestion.is_active.is_(True))
+            SignalQuestion,
+            and_(
+                SignalQuestion.id == Signal.question_id,
+                SignalQuestion.org_id == org_id,
+                SignalQuestion.is_active.is_(True),
+            ),
         )
         .where(Signal.org_id == org_id, Signal.status == "active")
         .group_by(kind)
@@ -462,7 +490,7 @@ async def leads_summary(
 
     watched = await session.scalar(
         select(func.count(func.distinct(Company.id))).where(
-            Company.org_id == org_id, watched_expr(principal.user_id, Company.id)
+            Company.org_id == org_id, watched_expr(org_id, principal.user_id, Company.id)
         )
     )
     return LeadsSummary(
@@ -495,7 +523,8 @@ async def export_leads_csv(
     sort: Annotated[str, Query()] = "priority:desc",
 ) -> Response:
     """Same filters and order as GET /leads, without pagination."""
-    await _check_run(session, principal.org_id, filters.run_id)
+    await _check_runs(session, principal.org_id, filters.run_ids)
+    await _check_service(session, principal.org_id, filters.service_id)
     rows = (await session.execute(_leads_query(principal.org_id, filters, sort, principal.user_id))).all()
 
     output = io.StringIO()
@@ -567,6 +596,7 @@ async def _resolve_service(
             select(Service)
             .join(LeadScore, LeadScore.service_id == Service.id)
             .where(
+                Service.org_id == org_id,
                 LeadScore.company_id == company_id,
                 LeadScore.org_id == org_id,
                 LeadScore.is_current.is_(True),
@@ -605,15 +635,23 @@ def _question_dict(q: SignalQuestion) -> dict[str, Any]:
 
 
 async def _my_signal_feedback(
-    session: AsyncSession, user_id: UUID, company_id: UUID, service_id: UUID
+    session: AsyncSession, org_id: UUID, user_id: UUID, company_id: UUID, service_id: UUID
 ) -> tuple[dict[UUID, str], dict[str, str]]:
     """The user's verdicts by signal id and by evidence key (a vote on an older run's copy still shows)."""
     rows = (
         await session.execute(
             select(Signal.id, Signal.evidence_key, Feedback.verdict)
-            .join(Feedback, and_(Feedback.target_type == "signal", Feedback.target_id == Signal.id))
+            .join(
+                Feedback,
+                and_(
+                    Feedback.org_id == org_id,
+                    Feedback.target_type == "signal",
+                    Feedback.target_id == Signal.id,
+                ),
+            )
             .where(
                 Feedback.user_id == user_id,
+                Signal.org_id == org_id,
                 Signal.company_id == company_id,
                 Signal.service_id == service_id,
             )
@@ -641,7 +679,7 @@ async def get_lead_detail(
         (
             await session.execute(
                 select(Document.source_type, func.count())
-                .where(Document.company_id == company_id)
+                .where(Document.company_id == company_id, Document.org_id == principal.org_id)
                 .group_by(Document.source_type)
             )
         ).all()
@@ -652,6 +690,7 @@ async def get_lead_detail(
     jobs_open = await session.scalar(
         select(func.count(Document.id)).where(
             Document.company_id == company_id,
+            Document.org_id == principal.org_id,
             Document.source_type == "jobs",
             Document.published_at >= datetime.now(UTC) - JOBS_OPEN_WINDOW,
         )
@@ -669,10 +708,17 @@ async def get_lead_detail(
     score_row = (
         await session.execute(
             select(LeadScore, ScoringProfile.version)
-            .outerjoin(ScoringProfile, ScoringProfile.id == LeadScore.scoring_profile_id)
+            .outerjoin(
+                ScoringProfile,
+                and_(
+                    ScoringProfile.id == LeadScore.scoring_profile_id,
+                    ScoringProfile.org_id == principal.org_id,
+                ),
+            )
             .where(
                 LeadScore.company_id == company_id,
                 LeadScore.service_id == service.id,
+                LeadScore.org_id == principal.org_id,
                 LeadScore.is_current.is_(True),
             )
         )
@@ -697,7 +743,11 @@ async def get_lead_detail(
         (
             await session.execute(
                 select(SignalQuestion)
-                .where(SignalQuestion.service_id == service.id, SignalQuestion.is_active.is_(True))
+                .where(
+                    SignalQuestion.service_id == service.id,
+                    SignalQuestion.org_id == principal.org_id,
+                    SignalQuestion.is_active.is_(True),
+                )
                 .order_by(SignalQuestion.created_at, SignalQuestion.key)
             )
         )
@@ -711,6 +761,7 @@ async def get_lead_detail(
                 .where(
                     Signal.company_id == company_id,
                     Signal.service_id == service.id,
+                    Signal.org_id == principal.org_id,
                     Signal.status == "active",
                 )
                 .order_by(Signal.confidence.desc(), Signal.detected_at.desc())
@@ -723,7 +774,9 @@ async def get_lead_detail(
     for s in signals:
         by_question.setdefault(s.question_id, []).append(s)
 
-    fb_by_id, fb_by_key = await _my_signal_feedback(session, principal.user_id, company_id, service.id)
+    fb_by_id, fb_by_key = await _my_signal_feedback(
+        session, principal.org_id, principal.user_id, company_id, service.id
+    )
     # strength and points of each question as computed by the scoring engine (score.breakdown)
     contributions = {
         c.get("question_id"): c for c in ((score.breakdown or []) if score else []) if isinstance(c, dict)
@@ -765,6 +818,7 @@ async def get_lead_detail(
     my_lead_feedback = (
         await session.execute(
             select(Feedback.verdict).where(
+                Feedback.org_id == principal.org_id,
                 Feedback.user_id == principal.user_id,
                 Feedback.target_type == "lead",
                 Feedback.target_id == company_id,
