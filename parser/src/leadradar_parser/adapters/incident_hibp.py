@@ -1,4 +1,7 @@
+"""Have I Been Pwned public breach catalogue adapter (no API key, CC BY 4.0 attribution)."""
+
 from collections.abc import AsyncIterator
+from datetime import datetime
 from time import monotonic
 from typing import Any
 
@@ -12,16 +15,12 @@ CATALOGUE_URL = "https://haveibeenpwned.com/api/v3/breaches"
 ATTRIBUTION = "Have I Been Pwned (CC BY 4.0)"
 CATALOGUE_TTL_S = 86_400.0
 
-# Process-wide copy of the public catalogue (~1 MB, ~1,000 breaches): downloaded at most once a day.
+# Process-wide daily cache of the public breach catalogue (~1 MB, ~1,000 entries).
 _catalogue: tuple[float, list[dict[str, Any]]] | None = None
 
 
 class HibpAdapter:
-    """Data breaches of the company's own domains from the public HIBP breach catalogue (SPEC PR-15).
-
-    Only the public catalogue is used: no key, no e-mail or account search. Each matching breach becomes one
-    `incident` document with `meta.attribution` as the CC BY 4.0 licence requires.
-    """
+    """Match a company's own domains against the public HIBP breach catalogue."""
 
     id = "hibp"
     source_type = "incident"
@@ -29,67 +28,84 @@ class HibpAdapter:
     rate_limit = RateLimit(requests=1, per_seconds=86_400, scope="global")
 
     async def fetch(
-        self, company: ResolvedCompany, plan: CollectPlan, http: HttpClient
+        self,
+        company: ResolvedCompany,
+        plan: CollectPlan,
+        http: HttpClient,
     ) -> AsyncIterator[Document]:
         domains = company_domains(company)
         if not domains:
             return
+
         breaches = await breach_catalogue(http)
+        ordered = sorted(breaches, key=lambda item: str(item.get("AddedDate") or ""), reverse=True)
         emitted = 0
-        for breach in sorted(breaches, key=lambda item: str(item.get("AddedDate") or ""), reverse=True):
-            if not _matches(str(breach.get("Domain") or ""), domains):
+
+        for breach in ordered:
+            if not _matches_company_domain(str(breach.get("Domain") or ""), domains):
                 continue
             if breach.get("IsFabricated") or breach.get("IsSpamList"):
                 continue
+
             added = utc_datetime(breach.get("AddedDate"))
             breach_date = utc_datetime(breach.get("BreachDate"))
-            latest = max((value for value in (added, breach_date) if value), default=None)
-            if latest is not None and latest < plan.since:
+            latest_date = max((dt for dt in (added, breach_date) if dt is not None), default=None)
+            if latest_date is not None and latest_date < plan.since:
                 continue
-            yield _document(breach, added)
+
+            yield _build_breach_document(breach, added)
             emitted += 1
             if emitted >= plan.max_items_per_source:
                 return
 
 
 async def breach_catalogue(http: HttpClient) -> list[dict[str, Any]]:
+    """Fetch and cache the HIBP breach catalogue once per day across the process."""
     global _catalogue
     async with shared_lock("hibp"):
         if _catalogue is not None and _catalogue[0] > monotonic():
             return _catalogue[1]
-        payload = (await http.get(CATALOGUE_URL, headers={"Accept": "application/json"})).json()
+        response = await http.get(CATALOGUE_URL, headers={"Accept": "application/json"})
+        payload = response.json()
         if not isinstance(payload, list):
             raise ParserError("HIBP returned an unexpected breach catalogue")
-        breaches = [item for item in payload if isinstance(item, dict)]
+        breaches = [entry for entry in payload if isinstance(entry, dict)]
         _catalogue = (monotonic() + CATALOGUE_TTL_S, breaches)
         return breaches
 
 
 def company_domains(company: ResolvedCompany) -> set[str]:
-    """The company's own domains, without ATS or other third-party hosts collected during resolve."""
+    """Return the company's own domains, excluding any hosted ATS domain discovered during resolve."""
     ats_host = company.ats.host.lower() if company.ats and company.ats.host else None
-    domains = {company.domain, *company.own_domains}
-    return {d.lower().removeprefix("www.") for d in domains if d and d.lower() != ats_host and "." in d}
+    candidates = {company.domain, *company.own_domains}
+    return {
+        domain.lower().removeprefix("www.")
+        for domain in candidates
+        if domain and domain.lower() != ats_host and "." in domain
+    }
 
 
-def _matches(breach_domain: str, domains: set[str]) -> bool:
+def _matches_company_domain(breach_domain: str, own_domains: set[str]) -> bool:
     host = breach_domain.lower().strip().removeprefix("www.")
-    return bool(host) and any(host == domain or host.endswith(f".{domain}") for domain in domains)
+    if not host:
+        return False
+    return any(host == domain or host.endswith(f".{domain}") for domain in own_domains)
 
 
-def _document(breach: dict[str, Any], added: Any) -> Document:
+def _build_breach_document(breach: dict[str, Any], added: datetime | None) -> Document:
     name = str(breach.get("Name") or "")
     title = str(breach.get("Title") or name)
     data_classes = [str(item) for item in breach.get("DataClasses") or []]
-    count = breach.get("PwnCount")
+    pwn_count = breach.get("PwnCount")
+    description = plain_text(str(breach.get("Description") or ""))
     lines = [
         f"Data breach: {title} ({breach.get('Domain')})",
         f"Breach date: {breach.get('BreachDate') or 'unknown'}",
         f"Added to Have I Been Pwned: {str(breach.get('AddedDate') or 'unknown')[:10]}",
-        f"Accounts affected: {count if count is not None else 'unknown'}",
+        f"Accounts affected: {pwn_count if pwn_count is not None else 'unknown'}",
         f"Compromised data: {', '.join(data_classes) or 'unknown'}",
         f"Verified: {'yes' if breach.get('IsVerified') else 'no'}",
-        plain_text(str(breach.get("Description") or "")),
+        description,
         f"Source: {ATTRIBUTION}",
     ]
     return make_document(
@@ -98,7 +114,7 @@ def _document(breach: dict[str, Any], added: Any) -> Document:
         url=f"https://haveibeenpwned.com/PwnedWebsites#{name}",
         title=f"{title} data breach",
         text="\n".join(line for line in lines if line),
-        # The breach became public when HIBP added it; the breach itself may be years older.
+        # Use HIBP AddedDate as published_at because the disclosure became public then.
         published_at=added,
         language="en",
         meta={
@@ -106,7 +122,7 @@ def _document(breach: dict[str, Any], added: Any) -> Document:
             "breach_name": name,
             "breach_domain": breach.get("Domain"),
             "breach_date": breach.get("BreachDate"),
-            "pwn_count": count,
+            "pwn_count": pwn_count,
             "data_classes": data_classes,
             "is_verified": bool(breach.get("IsVerified")),
             "is_sensitive": bool(breach.get("IsSensitive")),

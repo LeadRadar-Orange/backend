@@ -1,3 +1,5 @@
+"""Adzuna job-search adapter with country filtering, employer verification, and quota tracking."""
+
 import asyncio
 import re
 from collections import deque
@@ -12,24 +14,41 @@ from ..normalize import MAX_JOB_CHARS
 from .common import make_document, plain_text, search_name
 
 API_URL = "https://api.adzuna.com/v1/api/jobs/{country}/search/1"
-# Adzuna country endpoints; EU markets first. Companies elsewhere are skipped (no silent fallback market).
+# Markets supported by Adzuna; unsupported countries return no postings without fallback.
 COUNTRIES = {
-    "at", "be", "de", "es", "fr", "it", "nl", "pl", "gb", "ch",
-    "us", "ca", "au", "nz", "br", "in", "mx", "sg", "za",
-}  # fmt: skip
+    "at",
+    "be",
+    "de",
+    "es",
+    "fr",
+    "it",
+    "nl",
+    "pl",
+    "gb",
+    "ch",
+    "us",
+    "ca",
+    "au",
+    "nz",
+    "br",
+    "in",
+    "mx",
+    "sg",
+    "za",
+}
 PER_MINUTE = 25
 PER_DAY = 250
 MAX_WHAT_OR_WORDS = 20
 
-# Process-wide request timestamps (monotonic seconds) for the free-plan limits: 25/min and 250/day.
+# Process-wide request timestamps (monotonic seconds) enforcing 25/min and 250/day caps.
 _calls: deque[float] = deque()
 
 
 class AdzunaAdapter:
-    """Adzuna job search (SPEC PR-19): company filter + `what_or` from the plan's job keywords.
+    """Query Adzuna country endpoints for company job postings matching plan keywords.
 
-    Needs ADZUNA_APP_ID and ADZUNA_APP_KEY. Adzuna only accepts credentials as query parameters; the HTTP
-    layer redacts them from error messages.
+    Requires both `ADZUNA_APP_ID` and `ADZUNA_APP_KEY`. Adzuna requires query-param credentials,
+    which the HTTP client redacts from error messages.
     """
 
     id = "adzuna"
@@ -38,7 +57,10 @@ class AdzunaAdapter:
     rate_limit = RateLimit(requests=PER_MINUTE, per_seconds=60, scope="global")
 
     async def fetch(
-        self, company: ResolvedCompany, plan: CollectPlan, http: HttpClient
+        self,
+        company: ResolvedCompany,
+        plan: CollectPlan,
+        http: HttpClient,
     ) -> AsyncIterator[Document]:
         app_id = http.settings.env("ADZUNA_APP_ID")
         app_key = http.settings.env(self.requires_env)
@@ -46,13 +68,11 @@ class AdzunaAdapter:
             return
         if not app_id:
             raise SourceDisabled("ADZUNA_APP_ID is not set")
-        country = (
-            company.country_code
-            or (company.firmographics.country_code if company.firmographics else None)
-            or ""
-        ).lower()
+
+        country = _company_country(company)
         if country not in COUNTRIES:
             return
+
         name = search_name(company)
         params: dict[str, str | int] = {
             "app_id": app_id,
@@ -64,18 +84,23 @@ class AdzunaAdapter:
         }
         if words := what_or(plan.job_keywords):
             params["what_or"] = words
+
         await _acquire()
         response = await http.get(
-            API_URL.format(country=country), check_robots=False, attempts=1, params=params
+            API_URL.format(country=country),
+            check_robots=False,
+            attempts=1,
+            params=params,
         )
         payload = response.json()
         if not isinstance(payload, dict):
             raise ParserError("Adzuna returned an unexpected payload")
-        wanted = set(name_key(name).split())
+
+        expected_tokens = set(name_key(name).split())
         for job in payload.get("results") or []:
             employer = str((job.get("company") or {}).get("display_name") or "")
-            # The `company` filter is fuzzy on Adzuna's side; keep only postings of this employer.
-            if not wanted <= set(name_key(employer).split()):
+            # Reject agency or unrelated postings returned by Adzuna's fuzzy company filter.
+            if not expected_tokens <= set(name_key(employer).split()):
                 continue
             title = plain_text(str(job.get("title") or ""))
             body = plain_text(str(job.get("description") or ""))
@@ -94,7 +119,7 @@ class AdzunaAdapter:
                     "department": (job.get("category") or {}).get("label"),
                     "employment_type": job.get("contract_time") or job.get("contract_type"),
                     "employer": employer,
-                    "truncated": True,  # Adzuna returns a snippet of the description
+                    "truncated": True,
                     "country": country,
                 },
                 max_chars=MAX_JOB_CHARS,
@@ -102,9 +127,14 @@ class AdzunaAdapter:
 
 
 def what_or(keywords: list[str]) -> str:
-    """Adzuna's `what_or` is a space-separated list of words; multi-word keywords contribute each word."""
+    """Flatten multi-word job keywords into a deduplicated space-separated `what_or` string."""
     words = [word for keyword in keywords for word in re.split(r"\s+", keyword.strip()) if len(word) > 1]
     return " ".join(list(dict.fromkeys(words))[:MAX_WHAT_OR_WORDS])
+
+
+def _company_country(company: ResolvedCompany) -> str:
+    code = company.country_code or (company.firmographics.country_code if company.firmographics else None)
+    return (code or "").lower()
 
 
 async def _acquire() -> None:

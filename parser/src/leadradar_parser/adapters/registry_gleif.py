@@ -1,34 +1,33 @@
+"""GLEIF Legal Entity Identifier (LEI) registry adapter (no key required, CC0 data)."""
+
 from collections.abc import AsyncIterator
 
 from ..contracts import CollectPlan, Document, RateLimit, ResolvedCompany
-from ..gleif import lei_record, search_lei, ultimate_parent
+from ..gleif import LeiRecord, lei_record, search_lei, ultimate_parent
 from ..http import HttpClient
 from .common import make_document
 
 
 class GleifAdapter:
-    """Legal entity from GLEIF: legal name, LEI, registration country, ultimate parent (no key, CC0)."""
+    """Fetch legal entity details and ultimate parent from GLEIF."""
 
     id = "gleif"
     source_type = "registry"
     requires_env = None
-    rate_limit = RateLimit(requests=1, per_seconds=1, scope="host")  # GLEIF allows 60 requests/min
+    rate_limit = RateLimit(requests=1, per_seconds=1, scope="host")  # GLEIF allows 60 req/min
 
     async def fetch(
-        self, company: ResolvedCompany, plan: CollectPlan, http: HttpClient
+        self,
+        company: ResolvedCompany,
+        plan: CollectPlan,
+        http: HttpClient,
     ) -> AsyncIterator[Document]:
-        firmographics = company.firmographics
-        record = None
-        if firmographics and firmographics.lei:
-            record = await lei_record(firmographics.lei, http)
-        if record is None:
-            names = [company.name, *company.aliases]
-            if firmographics and firmographics.legal_name:
-                names.insert(0, firmographics.legal_name)
-            record = await search_lei(company, http, names)
+        record = await _resolve_lei_record(company, http)
         if record is None:
             return
+
         parent = await ultimate_parent(record.lei, http)
+        parent_summary = f"{parent.legal_name} (LEI {parent.lei})" if parent else "none reported"
         lines = [
             f"Legal name: {record.legal_name}",
             f"LEI: {record.lei}",
@@ -37,7 +36,7 @@ class GleifAdapter:
             f"Headquarters city: {record.city or 'n/a'}",
             f"Registered as: {record.registered_as or 'n/a'}",
             f"Entity status: {record.entity_status or 'n/a'}; LEI registration: {record.registration_status or 'n/a'}",
-            f"Ultimate parent: {f'{parent.legal_name} (LEI {parent.lei})' if parent else 'none reported'}",
+            f"Ultimate parent: {parent_summary}",
         ]
         yield make_document(
             source_type="registry",
@@ -62,3 +61,16 @@ class GleifAdapter:
                 "attribution": "GLEIF (CC0)",
             },
         )
+
+
+async def _resolve_lei_record(company: ResolvedCompany, http: HttpClient) -> LeiRecord | None:
+    firmographics = company.firmographics
+    if firmographics and firmographics.lei:
+        record = await lei_record(firmographics.lei, http)
+        if record is not None:
+            return record
+
+    candidate_names = [company.name, *company.aliases]
+    if firmographics and firmographics.legal_name:
+        candidate_names.insert(0, firmographics.legal_name)
+    return await search_lei(company, http, candidate_names)
