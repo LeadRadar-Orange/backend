@@ -1,15 +1,17 @@
-"""Signal extraction for one service (SPEC AI-06, AI-07).
+"""Signal extraction for a single service.
 
-One LLM call per service: all questions that have candidates + the prefiltered snippets. Questions without
-candidates get "no" without the LLM. If the prompt exceeds the input budget, the questions are split into
-batches (each with only its own candidates). A blocked call (SAFETY / RECITATION) makes its answers "unclear".
+Questions without prefiltered candidate snippets are marked "no" locally without calling the LLM.
+Remaining questions are sent together in one structured LLM call whenever they fit inside the input
+token budget; oversized prompts are recursively split into smaller batches, each carrying only the
+snippets linked to its own questions. Blocked responses (SAFETY / RECITATION) degrade to "unclear".
 """
 
 import json
 from functools import cache
+from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from leadradar_ai.contracts import CompanyProfile, QuestionConfig, ServiceBundle, Snippet
 from leadradar_ai.extraction.schema import Answer, ExtractionOutput
@@ -24,16 +26,17 @@ PROMPT_NAME, PROMPT_VERSION_TAG = "extract_signals", "v2"
 PROMPT_VERSION = f"{PROMPT_NAME}@{PROMPT_VERSION_TAG}"
 
 NO_CANDIDATES_RATIONALE = "No relevant snippets were found for this question."
+_BLOCKED_RATIONALE = "The model declined to answer."
+_MISSING_ANSWER_RATIONALE = "The model returned no answer for this question."
 
 
 def extraction_prompt() -> Prompt:
+    """Load the versioned signal-extraction prompt template and few-shot examples."""
     return load_prompt(PROMPT_NAME, PROMPT_VERSION_TAG)
 
 
-# --- rendering ----------------------------------------------------------------------------------
-
-
 def company_context(company: CompanyProfile) -> dict:
+    """Serialize company metadata for the extraction user prompt."""
     return {
         "name": company.name,
         "domain": company.domain,
@@ -44,38 +47,41 @@ def company_context(company: CompanyProfile) -> dict:
     }
 
 
-def snippet_context(s: Snippet) -> dict:
-    published = s.published_at.date().isoformat() if s.published_at else None
+def snippet_context(snippet: Snippet) -> dict:
+    """Serialize one prefiltered snippet for the extraction user prompt."""
+    published = snippet.published_at.date().isoformat() if snippet.published_at else None
     return {
-        "id": s.id,
-        "source_type": s.source_type,
-        "source": s.source_name,
+        "id": snippet.id,
+        "source_type": snippet.source_type,
+        "source": snippet.source_name,
         "published": published,
-        "title": s.title,
-        "text": s.text,
+        "title": snippet.title,
+        "text": snippet.text,
     }
 
 
-def question_context(pid: str, q: QuestionConfig) -> dict:
-    guide = temperature_guide(q)
+def question_context(prompt_id: str, question: QuestionConfig) -> dict:
+    """Serialize one question together with its cold / medium / hot strength guide."""
+    guide = temperature_guide(question)
     return {
-        "id": pid,
-        "polarity": q.polarity,
-        "category": q.category,
-        "text": q.text,
-        "temperature": {TEMPERATURE_NAMES[level]: text for level, text in guide.items()},  # cold/medium/hot
+        "id": prompt_id,
+        "polarity": question.polarity,
+        "category": question.category,
+        "text": question.text,
+        "temperature": {TEMPERATURE_NAMES[level]: text for level, text in guide.items()},
     }
 
 
 @cache
 def render_system() -> str:
+    """Render and cache the system prompt with formatted few-shot examples."""
     prompt = extraction_prompt()
     examples = [
         {
-            "input": prompt.render_user(**ex["input"]),
-            "output": json.dumps(ex["output"], ensure_ascii=False, indent=1),
+            "input": prompt.render_user(**example["input"]),
+            "output": json.dumps(example["output"], ensure_ascii=False, indent=1),
         }
-        for ex in prompt.examples
+        for example in prompt.examples
     ]
     return prompt.render_system(examples=examples)
 
@@ -86,62 +92,24 @@ def render_user(
     snippets: list[Snippet],
     questions: list[tuple[str, QuestionConfig]],
 ) -> str:
+    """Render the user prompt for one extraction batch."""
     return extraction_prompt().render_user(
         company=company_context(company),
         service={"name": bundle.name, "description": bundle.description},
-        snippets=[snippet_context(s) for s in snippets],
-        questions=[question_context(pid, q) for pid, q in questions],
+        snippets=[snippet_context(snippet) for snippet in snippets],
+        questions=[question_context(prompt_id, question) for prompt_id, question in questions],
     )
 
 
-# --- extraction ---------------------------------------------------------------------------------
-
-
 class ServiceExtraction(BaseModel):
-    answers: dict[str, Answer] = {}  # str(question.id) → answer, question_id = UUID str
-    auto_no: list[str] = []  # answered "no" without the LLM
+    """Aggregated answers and LLM accounting for one service's extraction step."""
+
+    answers: dict[str, Answer] = Field(default_factory=dict)  # str(question.id) -> Answer
+    auto_no: list[str] = Field(default_factory=list)  # questions answered "no" without calling the LLM
     llm_calls: int = 0
     cache_hits: int = 0
     model: str | None = None
     blocked: bool = False
-
-
-def _auto_answer(qid: str, answer: str, rationale: str) -> Answer:
-    return Answer(
-        question_id=qid,
-        answer=answer,
-        confidence=1.0 if answer == "no" else 0.0,
-        evidence=[],
-        rationale=rationale,
-    )
-
-
-def _batches(
-    company: CompanyProfile,
-    bundle: ServiceBundle,
-    pre: PrefilterResult,
-    questions: list[QuestionConfig],
-    max_input_tokens: int,
-) -> list[tuple[list[QuestionConfig], list[Snippet]]]:
-    by_id = {s.id: s for s in pre.snippets}
-    system_tokens = estimate_tokens(render_system())
-
-    def snippets_for(qs: list[QuestionConfig]) -> list[Snippet]:
-        wanted = {sid for q in qs for sid in pre.candidates[str(q.id)]}
-        return [s for s in pre.snippets if s.id in wanted and s.id in by_id]
-
-    def fits(qs: list[QuestionConfig], snippets: list[Snippet]) -> bool:
-        user = render_user(company, bundle, snippets, [(f"Q{i}", q) for i, q in enumerate(qs, 1)])
-        return system_tokens + estimate_tokens(user) <= max_input_tokens
-
-    def split(qs: list[QuestionConfig]) -> list[tuple[list[QuestionConfig], list[Snippet]]]:
-        snippets = snippets_for(qs)
-        if len(qs) == 1 or fits(qs, snippets):
-            return [(qs, snippets)]
-        half = len(qs) // 2
-        return split(qs[:half]) + split(qs[half:])
-
-    return split(questions)
 
 
 async def extract_service(
@@ -153,48 +121,136 @@ async def extract_service(
     max_input_tokens: int = 30_000,
     run_id: UUID | None = None,
 ) -> ServiceExtraction:
-    out = ServiceExtraction()
-    asked = [q for q in bundle.questions if pre.candidates.get(str(q.id))]
-    for q in bundle.questions:
-        if q not in asked:
-            out.answers[str(q.id)] = _auto_answer(str(q.id), "no", NO_CANDIDATES_RATIONALE)
-            out.auto_no.append(str(q.id))
+    """Extract structured answers for every question in `bundle` using prefiltered snippets."""
+    result = ServiceExtraction()
+    asked, without_candidates = _partition_questions(bundle, pre)
+    for question in without_candidates:
+        qid = str(question.id)
+        result.answers[qid] = _synthetic_answer(qid, "no", NO_CANDIDATES_RATIONALE)
+        result.auto_no.append(qid)
+
     if not asked:
-        return out
+        return result
 
-    system = render_system()
-    for questions, snippets in _batches(company, bundle, pre, asked, max_input_tokens):
-        pids = {f"Q{i}": q for i, q in enumerate(questions, 1)}
-        result = await llm.generate(
-            LLMRequest(
-                purpose="extract_signals",
-                prompt_version=PROMPT_VERSION,
-                system=system,
-                user=render_user(company, bundle, snippets, list(pids.items())),
-                output_model=ExtractionOutput,
-                pool="main",
-                run_id=run_id,
-            )
+    system_prompt = render_system()
+    batches = _plan_batches(company, bundle, pre, asked, max_input_tokens, system_prompt)
+    for questions, snippets in batches:
+        await _run_batch(
+            llm=llm,
+            company=company,
+            bundle=bundle,
+            system_prompt=system_prompt,
+            questions=questions,
+            snippets=snippets,
+            run_id=run_id,
+            out=result,
         )
-        out.llm_calls += 0 if result.cache_hit else 1
-        out.cache_hits += 1 if result.cache_hit else 0
-        out.model = result.model
+    return result
 
-        if result.blocked or result.output is None:
-            out.blocked = True
-            for q in questions:
-                out.answers[str(q.id)] = _auto_answer(str(q.id), "unclear", "The model declined to answer.")
-            continue
 
-        returned: dict[str, Answer] = {}
-        for a in result.output.answers:
-            returned.setdefault(a.question_id.strip(), a)
-        for pid, q in pids.items():
-            a = returned.get(pid)
-            qid = str(q.id)
-            out.answers[qid] = (
-                a.model_copy(update={"question_id": qid})
-                if a is not None
-                else _auto_answer(qid, "unclear", "The model returned no answer for this question.")
-            )
-    return out
+def _partition_questions(
+    bundle: ServiceBundle,
+    pre: PrefilterResult,
+) -> tuple[list[QuestionConfig], list[QuestionConfig]]:
+    asked: list[QuestionConfig] = []
+    skipped: list[QuestionConfig] = []
+    for question in bundle.questions:
+        if pre.candidates.get(str(question.id)):
+            asked.append(question)
+        else:
+            skipped.append(question)
+    return asked, skipped
+
+
+def _synthetic_answer(
+    question_id: str,
+    answer: Literal["no", "unclear"],
+    rationale: str,
+) -> Answer:
+    return Answer(
+        question_id=question_id,
+        answer=answer,
+        confidence=1.0 if answer == "no" else 0.0,
+        evidence=[],
+        rationale=rationale,
+    )
+
+
+def _plan_batches(
+    company: CompanyProfile,
+    bundle: ServiceBundle,
+    pre: PrefilterResult,
+    questions: list[QuestionConfig],
+    max_input_tokens: int,
+    system_prompt: str,
+) -> list[tuple[list[QuestionConfig], list[Snippet]]]:
+    """Keep all questions in one prompt when possible; otherwise bisect until each batch fits."""
+    known_ids = {snippet.id for snippet in pre.snippets}
+    system_tokens = estimate_tokens(system_prompt)
+
+    def snippets_for(batch_questions: list[QuestionConfig]) -> list[Snippet]:
+        wanted = {sid for question in batch_questions for sid in pre.candidates[str(question.id)]}
+        return [snippet for snippet in pre.snippets if snippet.id in wanted and snippet.id in known_ids]
+
+    def fits_budget(batch_questions: list[QuestionConfig], batch_snippets: list[Snippet]) -> bool:
+        prompt_pairs = [(f"Q{index}", question) for index, question in enumerate(batch_questions, 1)]
+        user_prompt = render_user(company, bundle, batch_snippets, prompt_pairs)
+        return system_tokens + estimate_tokens(user_prompt) <= max_input_tokens
+
+    def split(batch_questions: list[QuestionConfig]) -> list[tuple[list[QuestionConfig], list[Snippet]]]:
+        batch_snippets = snippets_for(batch_questions)
+        if len(batch_questions) == 1 or fits_budget(batch_questions, batch_snippets):
+            return [(batch_questions, batch_snippets)]
+        midpoint = len(batch_questions) // 2
+        return split(batch_questions[:midpoint]) + split(batch_questions[midpoint:])
+
+    return split(questions)
+
+
+async def _run_batch(
+    *,
+    llm: LLMClient,
+    company: CompanyProfile,
+    bundle: ServiceBundle,
+    system_prompt: str,
+    questions: list[QuestionConfig],
+    snippets: list[Snippet],
+    run_id: UUID | None,
+    out: ServiceExtraction,
+) -> None:
+    prompt_map = {f"Q{index}": question for index, question in enumerate(questions, 1)}
+    response = await llm.generate(
+        LLMRequest(
+            purpose="extract_signals",
+            prompt_version=PROMPT_VERSION,
+            system=system_prompt,
+            user=render_user(company, bundle, snippets, list(prompt_map.items())),
+            output_model=ExtractionOutput,
+            pool="main",
+            run_id=run_id,
+        )
+    )
+    if response.cache_hit:
+        out.cache_hits += 1
+    else:
+        out.llm_calls += 1
+    out.model = response.model
+
+    if response.blocked or response.output is None:
+        out.blocked = True
+        for question in questions:
+            qid = str(question.id)
+            out.answers[qid] = _synthetic_answer(qid, "unclear", _BLOCKED_RATIONALE)
+        return
+
+    returned: dict[str, Answer] = {}
+    for item in response.output.answers:
+        returned.setdefault(item.question_id.strip(), item)
+
+    for prompt_id, question in prompt_map.items():
+        qid = str(question.id)
+        answer = returned.get(prompt_id)
+        if answer is None:
+            out.answers[qid] = _synthetic_answer(qid, "unclear", _MISSING_ANSWER_RATIONALE)
+        else:
+            out.answers[qid] = answer.model_copy(update={"question_id": qid})

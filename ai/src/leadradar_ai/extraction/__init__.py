@@ -1,3 +1,5 @@
+"""Structured signal extraction package: prompt rendering, batching, and response schema."""
+
 from leadradar_ai.extraction.extract import (
     PROMPT_VERSION,
     ServiceExtraction,

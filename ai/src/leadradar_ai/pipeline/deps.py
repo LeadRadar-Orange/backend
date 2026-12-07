@@ -1,3 +1,5 @@
+"""External dependencies injected into the analysis pipeline graph."""
+
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -8,11 +10,10 @@ from leadradar_ai.retrieval.prefilter import PrefilterConfig
 
 @dataclass
 class AnalysisDeps:
-    """Everything external the graph needs.
+    """External ports and runtime tuning required by the analysis graph.
 
-    core builds it once at worker start (leadradar_core/worker/deps.py).
-
-    checkpointer: AsyncPostgresSaver in core, InMemorySaver in tests, None = no resume.
+    Built once at worker startup in `core` (`leadradar_core/worker/deps.py`).
+    `checkpointer` is `AsyncPostgresSaver` in production, `InMemorySaver` in tests, or `None`.
     """
 
     collector: Collector
