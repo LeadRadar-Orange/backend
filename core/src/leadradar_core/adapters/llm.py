@@ -23,7 +23,9 @@ class SqlLLMCache:
     async def get(self, key: str) -> dict | None:
         async with self._sessions() as session:
             return (
-                await session.execute(select(LLMCache.response).where(LLMCache.key == key))
+                await session.execute(
+                    select(LLMCache.response).where(LLMCache.key == key, LLMCache.org_id == self._org_id)
+                )
             ).scalar_one_or_none()
 
     async def set(self, key: str, value: dict, meta: dict) -> None:

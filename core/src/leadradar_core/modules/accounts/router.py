@@ -141,7 +141,7 @@ async def list_companies(
         )
         .outerjoin(score, score.c.company_id == Company.id)
         .outerjoin(event, event.c.company_id == Company.id)
-        .outerjoin(event_run, event_run.id == event.c.run_id)
+        .outerjoin(event_run, (event_run.id == event.c.run_id) & (event_run.org_id == org_id))
         .outerjoin(active, active.c.company_id == Company.id)
         .where(Company.org_id == org_id)
     )
@@ -303,9 +303,10 @@ async def delete_company(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> None:
     company = await session.get(Company, id)
-    if company and company.org_id == principal.org_id:
-        await session.delete(company)
-        await session.commit()
+    if not company or company.org_id != principal.org_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found")
+    await session.delete(company)
+    await session.commit()
 
 
 @router.post("/companies/import", response_model=CompanyImportReport)
@@ -360,7 +361,7 @@ async def get_company_documents(
     if not company or company.org_id != principal.org_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found")
 
-    stmt = select(Document).where(Document.company_id == id)
+    stmt = select(Document).where(Document.company_id == id, Document.org_id == principal.org_id)
     if source_type:
         stmt = stmt.where(Document.source_type == source_type)
 

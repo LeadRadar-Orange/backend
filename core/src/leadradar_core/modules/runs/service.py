@@ -85,7 +85,11 @@ async def cancel_run(
     cancelled = (
         await session.execute(
             update(AnalysisRun)
-            .where(AnalysisRun.id == run_id, AnalysisRun.status.in_(RUN_ACTIVE_STATUSES))
+            .where(
+                AnalysisRun.id == run_id,
+                AnalysisRun.org_id == org_id,
+                AnalysisRun.status.in_(RUN_ACTIVE_STATUSES),
+            )
             .values(status="cancelled", finished_at=func.now(), updated_at=func.now())
             .returning(AnalysisRun.id)
         )
@@ -124,7 +128,7 @@ async def retry_failed(
     last_outcome: dict[UUID, str] = {}
     rows = await session.execute(
         select(RunEvent.company_id, RunEvent.status)
-        .where(RunEvent.run_id == run.id, RunEvent.stage == "company")
+        .where(RunEvent.run_id == run.id, RunEvent.org_id == org_id, RunEvent.stage == "company")
         .order_by(RunEvent.id.asc())
     )
     for company_id, outcome in rows.all():

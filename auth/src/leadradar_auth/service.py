@@ -59,14 +59,20 @@ class AuthService:
         await self.session.commit()
         return created
 
-    async def get_by_id(self, user_id: UUID) -> UserAccount | None:
-        return await self.repo.get_by_id(user_id)
+    async def get_by_id(self, user_id: UUID, *, org_id: UUID | None = None) -> UserAccount | None:
+        return await self.repo.get_by_id(user_id, org_id=org_id)
 
     async def list_users(self, org_id: UUID) -> list[UserAccount]:
         return await self.repo.list_by_org(org_id)
 
-    async def update_user(self, user_id: UUID, user_update: UserUpdate) -> UserAccount | None:
-        user = await self.repo.get_by_id(user_id)
+    async def update_user(
+        self,
+        user_id: UUID,
+        user_update: UserUpdate,
+        *,
+        org_id: UUID | None = None,
+    ) -> UserAccount | None:
+        user = await self.repo.get_by_id(user_id, org_id=org_id)
         if not user:
             return None
 
