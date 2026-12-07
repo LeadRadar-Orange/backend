@@ -1,13 +1,9 @@
-"""V5 — multi-source confirmation (SPEC §1.7.4, AI-15). Pure code, no LLM, no embeddings.
+"""V5 event clustering and multi-source corroboration (pure deterministic rules).
 
-Reprints of one news story are one event, not independent evidence. Signals of the same question are
-clustered when their quotes or summaries are near-duplicates (normalized token similarity) and their dates
-are within ±14 days (an undated signal matches on text alone). Numbers must not contradict: the numbers of
-one text must all appear in the other ("4,000 jobs" is not "300 jobs").
-
-A cluster counts once in noisy-OR. Its value uses the best member (strength, source, date) with the
-cluster confidence: independent sources (different URLs) boost it as 1 − Π(1 − cᵢ), capped at 0.98, never
-below the best member's own confidence. A cluster confirmed by ≥ 2 independent sources is "corroborated".
+Multiple reprints of the same story are grouped into one event cluster so they contribute once
+to noisy-OR instead of inflating the score. Independent sources confirming the same event raise
+cluster confidence via 1 - prod(1 - c_i), capped at MAX_CLUSTER_CONFIDENCE, and mark the cluster
+corroborated once at least two distinct source URLs agree.
 """
 
 import re
@@ -22,61 +18,23 @@ from unidecode import unidecode
 from leadradar_ai.contracts import ScoringProfile, VerifiedSignal
 from leadradar_ai.scoring.decay import evidence_date, evidence_value
 
-SIMILARITY_THRESHOLD = 82.0  # token_sort_ratio of normalized quote or summary
-SUBSET_THRESHOLD = 95.0  # token_set_ratio: one text contains the other (headline vs lead sentence)
-SUBSET_MIN_TOKENS = 5  # … only for texts long enough that containment is not a coincidence
+SIMILARITY_THRESHOLD = 82.0  # token_sort_ratio over normalized quote or summary
+SUBSET_THRESHOLD = 95.0  # token_set_ratio when one text contains the other (headline vs lead)
+SUBSET_MIN_TOKENS = 5  # minimum length before containment counts as a match
 DATE_WINDOW_DAYS = 14
 MAX_CLUSTER_CONFIDENCE = 0.98
 
-_NON_WORD = re.compile(r"[^a-z0-9]+")
-_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
-
-
-def _norm(text: str) -> str:
-    return _NON_WORD.sub(" ", unidecode(text).casefold()).strip()
-
-
-def _numbers(text: str) -> set[str]:
-    return {n.replace(",", "").replace(".", "") for n in _NUMBER.findall(text)}
-
-
-def _similar(a: str, b: str) -> bool:
-    na, nb = _norm(a), _norm(b)
-    if not na or not nb:
-        return False
-    if fuzz.token_sort_ratio(na, nb) >= SIMILARITY_THRESHOLD:
-        return True
-    short = min(len(na.split()), len(nb.split()))
-    return short >= SUBSET_MIN_TOKENS and fuzz.token_set_ratio(na, nb) >= SUBSET_THRESHOLD
-
-
-def source_key(signal: VerifiedSignal) -> str:
-    """Identity of a source: the URL without query and fragment (one article collected twice is one source)."""
-    parts = urlsplit(signal.url.strip().lower())
-    if parts.netloc:
-        return f"{parts.netloc.removeprefix('www.')}{parts.path.rstrip('/')}"
-    return str(signal.document_id)
-
-
-def same_event(a: VerifiedSignal, b: VerifiedSignal) -> bool:
-    if a.question_id != b.question_id:
-        return False
-    if source_key(a) == source_key(b) and a.document_id == b.document_id and a.quote == b.quote:
-        return True
-    da, db = evidence_date(a), evidence_date(b)
-    if da is not None and db is not None and abs((da - db).days) > DATE_WINDOW_DAYS:
-        return False
-    na, nb = _numbers(a.quote) | _numbers(a.summary), _numbers(b.quote) | _numbers(b.summary)
-    if na and nb and not (na <= nb or nb <= na):  # every number of one text must appear in the other
-        return False
-    return _similar(a.quote, b.quote) or _similar(a.summary, b.summary)
+_NON_WORD_RE = re.compile(r"[^a-z0-9]+")
+_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
 
 
 @dataclass
 class Cluster[S: VerifiedSignal]:
-    members: list[S]  # best first
-    confidence: float  # combined over independent sources
-    sources: int  # independent sources
+    """One deduplicated event backed by one or more verified signals (strongest member first)."""
+
+    members: list[S]
+    confidence: float
+    sources: int
 
     @property
     def lead(self) -> S:
@@ -87,48 +45,120 @@ class Cluster[S: VerifiedSignal]:
         return self.sources >= 2
 
 
+def source_key(signal: VerifiedSignal) -> str:
+    """Identify an independent source by host + path (ignoring scheme, www., query, and fragment)."""
+    parts = urlsplit(signal.url.strip().lower())
+    if parts.netloc:
+        return f"{parts.netloc.removeprefix('www.')}{parts.path.rstrip('/')}"
+    return str(signal.document_id)
+
+
+def same_event(first: VerifiedSignal, second: VerifiedSignal) -> bool:
+    """Return True when two signals for the same question describe the same underlying event."""
+    if first.question_id != second.question_id:
+        return False
+    if (
+        source_key(first) == source_key(second)
+        and first.document_id == second.document_id
+        and first.quote == second.quote
+    ):
+        return True
+
+    first_date, second_date = evidence_date(first), evidence_date(second)
+    if first_date is not None and second_date is not None:
+        if abs((first_date - second_date).days) > DATE_WINDOW_DAYS:
+            return False
+
+    first_nums = _extract_numbers(first.quote) | _extract_numbers(first.summary)
+    second_nums = _extract_numbers(second.quote) | _extract_numbers(second.summary)
+    if first_nums and second_nums and not (first_nums <= second_nums or second_nums <= first_nums):
+        return False
+
+    return _texts_similar(first.quote, second.quote) or _texts_similar(first.summary, second.summary)
+
+
 def cluster_confidence(members: Sequence[VerifiedSignal]) -> tuple[float, int]:
-    best_per_source: dict[str, float] = {}
-    for s in members:
-        key = source_key(s)
-        best_per_source[key] = max(best_per_source.get(key, 0.0), s.confidence)
-    top = max(best_per_source.values())
-    if len(best_per_source) < 2:
-        return top, len(best_per_source)
-    product = 1.0
-    for c in best_per_source.values():
-        product *= 1.0 - c
-    return max(top, min(MAX_CLUSTER_CONFIDENCE, 1.0 - product)), len(best_per_source)
+    """Combine per-source peak confidences across independent sources in a cluster."""
+    best_by_source: dict[str, float] = {}
+    for signal in members:
+        key = source_key(signal)
+        best_by_source[key] = max(best_by_source.get(key, 0.0), signal.confidence)
+
+    source_count = len(best_by_source)
+    peak = max(best_by_source.values())
+    if source_count < 2:
+        return peak, source_count
+
+    complement = 1.0
+    for conf in best_by_source.values():
+        complement *= 1.0 - conf
+    combined = max(peak, min(MAX_CLUSTER_CONFIDENCE, 1.0 - complement))
+    return combined, source_count
 
 
 def cluster_signals[S: VerifiedSignal](
-    signals: Sequence[S], profile: ScoringProfile, now: datetime
+    signals: Sequence[S],
+    profile: ScoringProfile,
+    now: datetime,
 ) -> list[Cluster[S]]:
-    """Clusters of one event (single linkage), sorted by cluster value, best first."""
-    parent = list(range(len(signals)))
+    """Group related signals with single-linkage union-find and sort clusters by value descending."""
+    count = len(signals)
+    if count == 0:
+        return []
+    if count == 1:
+        only = signals[0]
+        return [Cluster(members=[only], confidence=only.confidence, sources=1)]
 
-    def find(i: int) -> int:
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
+    parents = list(range(count))
 
-    for i in range(len(signals)):
-        for j in range(i + 1, len(signals)):
-            if find(i) != find(j) and same_event(signals[i], signals[j]):
-                parent[find(j)] = find(i)
+    def find_root(idx: int) -> int:
+        while parents[idx] != idx:
+            parents[idx] = parents[parents[idx]]
+            idx = parents[idx]
+        return idx
 
-    groups: dict[int, list[S]] = {}
-    for i, s in enumerate(signals):
-        groups.setdefault(find(i), []).append(s)
-    clusters = []
-    for members in groups.values():
-        members.sort(key=lambda s: evidence_value(s, profile, now), reverse=True)
+    for left in range(count):
+        for right in range(left + 1, count):
+            root_left = find_root(left)
+            root_right = find_root(right)
+            if root_left != root_right and same_event(signals[left], signals[right]):
+                parents[root_right] = root_left
+
+    grouped: dict[int, list[S]] = {}
+    for idx, signal in enumerate(signals):
+        grouped.setdefault(find_root(idx), []).append(signal)
+
+    clusters: list[Cluster[S]] = []
+    for members in grouped.values():
+        members.sort(key=lambda sig: evidence_value(sig, profile, now), reverse=True)
         confidence, sources = cluster_confidence(members)
         clusters.append(Cluster(members=members, confidence=confidence, sources=sources))
-    clusters.sort(key=lambda c: cluster_value(c, profile, now), reverse=True)
+
+    clusters.sort(key=lambda cluster: cluster_value(cluster, profile, now), reverse=True)
     return clusters
 
 
 def cluster_value(cluster: Cluster, profile: ScoringProfile, now: datetime) -> float:
+    """Evaluate a cluster using its strongest member and combined multi-source confidence."""
     return evidence_value(cluster.lead, profile, now, confidence=cluster.confidence)
+
+
+def _normalize_text(text: str) -> str:
+    return _NON_WORD_RE.sub(" ", unidecode(text).casefold()).strip()
+
+
+def _extract_numbers(text: str) -> set[str]:
+    return {match.replace(",", "").replace(".", "") for match in _NUMBER_RE.findall(text)}
+
+
+def _texts_similar(first: str, second: str) -> bool:
+    norm_first, norm_second = _normalize_text(first), _normalize_text(second)
+    if not norm_first or not norm_second:
+        return False
+    if fuzz.token_sort_ratio(norm_first, norm_second) >= SIMILARITY_THRESHOLD:
+        return True
+    shorter_tokens = min(len(norm_first.split()), len(norm_second.split()))
+    return (
+        shorter_tokens >= SUBSET_MIN_TOKENS
+        and fuzz.token_set_ratio(norm_first, norm_second) >= SUBSET_THRESHOLD
+    )

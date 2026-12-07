@@ -1,15 +1,8 @@
-"""Derived signals without the LLM (SPEC AI-16, ARCHITECTURE §3.5).
+"""Deterministic regulatory scope signals (NIS2 and DORA) derived from firmographics.
 
-"Likely in NIS2 scope": an EU company in an Annex I/II sector with ≥ 50 employees or > €10M revenue
-(the NIS2 size-cap rule: medium and large enterprises). "In DORA scope": an EU financial entity.
-
-They attach to the service's question with category "compliance" (Cybersecurity: cy_compliance); services
-without such a question get none. The verify node persists them with the extracted signals
-(source_type="derived", flag "derived", no document) through AnalysisStore.save_extraction, so the ids in
-the breakdown resolve to stored rows. score_company still recomputes them from the current firmographics on
-every scoring (reusing the stored ids), so a changed profile changes them on the next rescore.
-Weak/moderate by design: scope alone is context, explicit readiness programs found in documents must
-dominate.
+Derived signals attach to a service's positive `compliance` question (if present). They are
+persisted alongside extracted signals so score breakdown IDs resolve to stored rows, and
+recomputed from current firmographics during scoring while reusing stored IDs.
 """
 
 from datetime import datetime
@@ -55,7 +48,8 @@ EU_COUNTRIES = frozenset(
         "SE",
     ]
 )
-# Parser taxonomy industry ids → NIS2 annex (I: sectors of high criticality, II: other critical sectors)
+
+# Parser taxonomy industry IDs -> NIS2 Annex (I: high criticality, II: other critical sectors)
 NIS2_ANNEX: dict[str, str] = {
     "energy_utilities": "I",
     "oil_gas": "I",
@@ -78,6 +72,7 @@ NIS2_ANNEX: dict[str, str] = {
     "automotive": "II",
     "medical_devices": "II",
 }
+
 DORA_INDUSTRIES = frozenset({"banking", "insurance", "financial_markets"})
 NIS2_MIN_EMPLOYEES = 50
 NIS2_MIN_REVENUE_EUR = 10_000_000
@@ -91,14 +86,135 @@ DORA_STRENGTH: Strength = "moderate"
 CONFIDENCE = 0.8
 
 
-def _compliance_question(bundle: ServiceBundle) -> QuestionConfig | None:
-    return next(
-        (q for q in bundle.questions if q.category == "compliance" and q.polarity == "positive"), None
+def derived_signals(
+    company: CompanyProfile,
+    bundle: ServiceBundle,
+    now: datetime,
+) -> list[StoredSignal]:
+    """Generate deterministic NIS2 / DORA regulatory scope signals for EU companies."""
+    question = _compliance_question(bundle)
+    country = (company.country_code or "").upper()
+    if question is None or country not in EU_COUNTRIES:
+        return []
+
+    industries = set(company.industry_ids)
+    signals: list[StoredSignal] = []
+
+    nis2_signal = _build_nis2_signal(company, bundle, question, country, industries, now)
+    if nis2_signal is not None:
+        signals.append(nis2_signal)
+
+    dora_signal = _build_dora_signal(company, bundle, question, country, industries, now)
+    if dora_signal is not None:
+        signals.append(dora_signal)
+
+    return signals
+
+
+def derived_for_store(
+    company: CompanyProfile,
+    bundle: ServiceBundle,
+    now: datetime,
+) -> list[VerifiedSignal]:
+    """Convert derived signals to `VerifiedSignal` instances for persistence via `save_extraction`."""
+    verified_fields = set(VerifiedSignal.model_fields)
+    return [
+        VerifiedSignal(**signal.model_dump(include=verified_fields))
+        for signal in derived_signals(company, bundle, now)
+    ]
+
+
+def derived_fingerprint(
+    company: CompanyProfile,
+    bundle: ServiceBundle,
+    now: datetime,
+) -> str:
+    """Stable digest included in the extraction fingerprint so firmographic changes trigger refresh."""
+    return ";".join(
+        sorted(
+            f"{signal.source_name}|{signal.strength}|{signal.quote}"
+            for signal in derived_signals(company, bundle, now)
+        )
     )
 
 
-def _size(company: CompanyProfile) -> str:
-    parts = []
+def _compliance_question(bundle: ServiceBundle) -> QuestionConfig | None:
+    return next(
+        (
+            question
+            for question in bundle.questions
+            if question.category == "compliance" and question.polarity == "positive"
+        ),
+        None,
+    )
+
+
+def _build_nis2_signal(
+    company: CompanyProfile,
+    bundle: ServiceBundle,
+    question: QuestionConfig,
+    country: str,
+    industries: set[str],
+    now: datetime,
+) -> StoredSignal | None:
+    matched_sectors = sorted(sector for sector in industries if sector in NIS2_ANNEX)
+    if not matched_sectors or not _meets_nis2_size_cap(company):
+        return None
+
+    annexes = {NIS2_ANNEX[sector] for sector in matched_sectors}
+    annex = "I" if "I" in annexes else "II"
+    sectors_csv = ", ".join(matched_sectors)
+    return _make_derived_signal(
+        company=company,
+        bundle=bundle,
+        question=question,
+        now=now,
+        kind="nis2",
+        strength=NIS2_STRENGTH,
+        source_name="NIS2 scope (firmographics)",
+        url=NIS2_URL,
+        quote=f"{company.name}: {sectors_csv} (NIS2 Annex {annex}), {country}, {_format_size(company)}.",
+        summary=(
+            f"Likely in NIS2 scope: {sectors_csv.replace('_', ' ')} company in the EU of NIS2 size "
+            f"(Annex {annex})."
+        ),
+    )
+
+
+def _build_dora_signal(
+    company: CompanyProfile,
+    bundle: ServiceBundle,
+    question: QuestionConfig,
+    country: str,
+    industries: set[str],
+    now: datetime,
+) -> StoredSignal | None:
+    finance_sectors = sorted(industries & DORA_INDUSTRIES)
+    if not finance_sectors:
+        return None
+
+    return _make_derived_signal(
+        company=company,
+        bundle=bundle,
+        question=question,
+        now=now,
+        kind="dora",
+        strength=DORA_STRENGTH,
+        source_name="DORA scope (firmographics)",
+        url=DORA_URL,
+        quote=f"{company.name}: {', '.join(finance_sectors)}, {country}.",
+        summary="In DORA scope: EU financial entity subject to the Digital Operational Resilience Act.",
+    )
+
+
+def _meets_nis2_size_cap(company: CompanyProfile) -> bool:
+    enough_employees = company.employees is not None and company.employees >= NIS2_MIN_EMPLOYEES
+    enough_revenue = company.revenue_eur is not None and company.revenue_eur > NIS2_MIN_REVENUE_EUR
+    return enough_employees or enough_revenue
+
+
+def _format_size(company: CompanyProfile) -> str:
+    parts: list[str] = []
     if company.employees is not None:
         parts.append(f"{company.employees:,} employees")
     if company.revenue_eur is not None:
@@ -106,10 +222,11 @@ def _size(company: CompanyProfile) -> str:
     return " and ".join(parts)
 
 
-def _signal(
+def _make_derived_signal(
+    *,
     company: CompanyProfile,
     bundle: ServiceBundle,
-    q: QuestionConfig,
+    question: QuestionConfig,
     now: datetime,
     kind: str,
     strength: Strength,
@@ -118,16 +235,19 @@ def _signal(
     quote: str,
     summary: str,
 ) -> StoredSignal:
-    doc_id = uuid5(NAMESPACE_URL, f"leadradar:derived:{kind}:{company.id}")
+    document_id = uuid5(NAMESPACE_URL, f"leadradar:derived:{kind}:{company.id}")
+    signal_id = uuid5(
+        NAMESPACE_URL, f"leadradar:derived:{kind}:{company.id}:{bundle.service_id}:{question.id}"
+    )
     return StoredSignal(
-        id=uuid5(NAMESPACE_URL, f"leadradar:derived:{kind}:{company.id}:{bundle.service_id}:{q.id}"),
+        id=signal_id,
         detected_at=now,
-        question_id=q.id,
-        question_key=q.key,
-        question_version=q.version,
-        category=q.category,
-        polarity=q.polarity,
-        document_id=doc_id,
+        question_id=question.id,
+        question_key=question.key,
+        question_version=question.version,
+        category=question.category,
+        polarity=question.polarity,
+        document_id=document_id,
         chunk_id=None,
         url=url,
         source_type="derived",
@@ -144,69 +264,4 @@ def _signal(
         flags={"derived"},
         model=None,
         prompt_version=DERIVED_VERSION,
-    )
-
-
-def derived_signals(company: CompanyProfile, bundle: ServiceBundle, now: datetime) -> list[StoredSignal]:
-    q = _compliance_question(bundle)
-    country = (company.country_code or "").upper()
-    if q is None or country not in EU_COUNTRIES:
-        return []
-    industries = set(company.industry_ids)
-    out = []
-
-    annexes = sorted({NIS2_ANNEX[i] for i in industries if i in NIS2_ANNEX})
-    big_enough = (company.employees is not None and company.employees >= NIS2_MIN_EMPLOYEES) or (
-        company.revenue_eur is not None and company.revenue_eur > NIS2_MIN_REVENUE_EUR
-    )
-    if annexes and big_enough:
-        annex = "I" if "I" in annexes else "II"
-        sectors = ", ".join(sorted(i for i in industries if i in NIS2_ANNEX))
-        out.append(
-            _signal(
-                company,
-                bundle,
-                q,
-                now,
-                "nis2",
-                NIS2_STRENGTH,
-                "NIS2 scope (firmographics)",
-                NIS2_URL,
-                quote=f"{company.name}: {sectors} (NIS2 Annex {annex}), {country}, {_size(company)}.",
-                summary=f"Likely in NIS2 scope: {sectors.replace('_', ' ')} company in the EU of NIS2 size "
-                f"(Annex {annex}).",
-            )
-        )
-
-    finance = sorted(industries & DORA_INDUSTRIES)
-    if finance:
-        out.append(
-            _signal(
-                company,
-                bundle,
-                q,
-                now,
-                "dora",
-                DORA_STRENGTH,
-                "DORA scope (firmographics)",
-                DORA_URL,
-                quote=f"{company.name}: {', '.join(finance)}, {country}.",
-                summary=(
-                    "In DORA scope: EU financial entity subject to the Digital Operational Resilience Act."
-                ),
-            )
-        )
-    return out
-
-
-def derived_for_store(company: CompanyProfile, bundle: ServiceBundle, now: datetime) -> list[VerifiedSignal]:
-    """Derived signals as VerifiedSignal for AnalysisStore.save_extraction (the store assigns ids)."""
-    fields = set(VerifiedSignal.model_fields)
-    return [VerifiedSignal(**d.model_dump(include=fields)) for d in derived_signals(company, bundle, now)]
-
-
-def derived_fingerprint(company: CompanyProfile, bundle: ServiceBundle, now: datetime) -> str:
-    """Part of the extraction fingerprint: a firmographic change that changes derived signals re-saves them."""
-    return ";".join(
-        sorted(f"{d.source_name}|{d.strength}|{d.quote}" for d in derived_signals(company, bundle, now))
     )

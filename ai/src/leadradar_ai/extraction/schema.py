@@ -1,4 +1,4 @@
-"""Response schema of extract_signals (SPEC §1.7.3) — passed to Gemini as JSON schema."""
+"""Structured JSON output schema returned by the signal-extraction LLM call."""
 
 from datetime import date
 from typing import Literal
