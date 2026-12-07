@@ -1,18 +1,39 @@
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
+from uuid import uuid4
 
 from leadradar_core.db.base import Base, CoreTableMixin
-from sqlalchemy import Boolean, DateTime, Index, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 
 class Org(Base, CoreTableMixin):
     __tablename__ = "org"
-    __table_args__ = ({"schema": "core"},)
+    __table_args__ = (
+        CheckConstraint("org_id = id", name="ck_org_self_org_id"),
+        CheckConstraint("length(btrim(name)) > 0", name="ck_org_name_nonempty"),
+        {"schema": "core"},
+    )
 
     name: Mapped[str] = mapped_column(String(255), nullable=False)
+
+    def __init__(self, **kwargs: Any) -> None:
+        oid = kwargs.get("id") or kwargs.get("org_id") or uuid4()
+        kwargs.setdefault("id", oid)
+        kwargs.setdefault("org_id", oid)
+        super().__init__(**kwargs)
 
 
 class Company(Base, CoreTableMixin):
