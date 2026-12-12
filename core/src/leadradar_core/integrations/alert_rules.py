@@ -9,7 +9,7 @@ copy must not be retried because SMTP was down.
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog import get_logger
 
-from leadradar_core.db.session import async_session_factory
+from leadradar_core.db.session import async_session_factory, tenant_session
 from leadradar_core.integrations.alerts import send_email, smtp_configured
 from leadradar_core.modules.activity import events
 from leadradar_core.modules.activity.dispatcher import Event
@@ -45,7 +45,7 @@ class AlertRulesConsumer:
         self._mailer = mailer if mailer is not None else mailer_for(s)
 
     async def handle(self, event: Event) -> None:
-        async with self._session_factory() as session, session.begin():
+        async with tenant_session(event.org_id, self._session_factory) as session, session.begin():
             created = await deliver_event(session, event, self._origin, self._mailer)
         if created:
             log.info("alert_rules_notified", event_id=str(event.id), notifications=len(created))

@@ -15,6 +15,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from leadradar_auth import UserAccount
+from leadradar_core.db.session import tenant_session
 from leadradar_core.modules.accounts.models import Company
 from leadradar_core.modules.activity import events
 from leadradar_core.modules.activity.dispatcher import Event
@@ -671,31 +672,48 @@ async def evaluate_jobs_thresholds(
     """One pass over the jobs_threshold rules; a (rule, company) is notified at most once per window."""
     now = now or datetime.now(UTC)
     created: list[Notification] = []
-    async with session_factory() as session, session.begin():
-        stmt = select(AlertRule).where(
-            AlertRule.is_active.is_(True), AlertRule.trigger["kind"].astext == "jobs_threshold"
-        )
-        if only_org is not None:
-            stmt = stmt.where(AlertRule.org_id == only_org)
-        for rule in (await session.execute(stmt.order_by(AlertRule.created_at))).scalars().all():
-            window_h = int((rule.trigger or {}).get("jobs_window_h") or DEFAULT_JOBS_WINDOW_H)
-            since = now - timedelta(hours=window_h)
-            for draft in await jobs_threshold_drafts(session, rule, public_origin, now):
-                already = await session.scalar(
-                    select(
-                        exists().where(
-                            Notification.org_id == rule.org_id,
-                            Notification.rule_id == rule.id,
-                            Notification.company_id == draft.company_id,
-                            Notification.created_at >= since,
+    if only_org is not None:
+        org_ids = [only_org]
+    else:
+        async with session_factory() as session:
+            org_ids = list(
+                (
+                    await session.execute(
+                        select(AlertRule.org_id)
+                        .where(
+                            AlertRule.is_active.is_(True),
+                            AlertRule.trigger["kind"].astext == "jobs_threshold",
+                        )
+                        .distinct()
+                    )
+                ).scalars()
+            )
+    for org_id in org_ids:
+        async with tenant_session(org_id, session_factory) as session, session.begin():
+            stmt = select(AlertRule).where(
+                AlertRule.org_id == org_id,
+                AlertRule.is_active.is_(True),
+                AlertRule.trigger["kind"].astext == "jobs_threshold",
+            )
+            for rule in (await session.execute(stmt.order_by(AlertRule.created_at))).scalars().all():
+                window_h = int((rule.trigger or {}).get("jobs_window_h") or DEFAULT_JOBS_WINDOW_H)
+                since = now - timedelta(hours=window_h)
+                for draft in await jobs_threshold_drafts(session, rule, public_origin, now):
+                    already = await session.scalar(
+                        select(
+                            exists().where(
+                                Notification.org_id == rule.org_id,
+                                Notification.rule_id == rule.id,
+                                Notification.company_id == draft.company_id,
+                                Notification.created_at >= since,
+                            )
                         )
                     )
-                )
-                if already:
-                    continue
-                row = await notify(session, rule, draft, mailer)
-                if row is not None:
-                    created.append(row)
+                    if already:
+                        continue
+                    row = await notify(session, rule, draft, mailer)
+                    if row is not None:
+                        created.append(row)
     return created
 
 
@@ -769,7 +787,7 @@ async def send_email_digests(
         user_orgs = list((await session.execute(users)).all())
     sent = 0
     for org_id, user_id in user_orgs:  # a transaction per (org, user): rows are marked with their e-mail
-        async with session_factory() as session, session.begin():
+        async with tenant_session(org_id, session_factory) as session, session.begin():
             outcome = await _user_digest(session, org_id, user_id, daily_due, public_origin, mailer)
         if outcome == "sent":
             sent += 1
