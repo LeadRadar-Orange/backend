@@ -111,7 +111,8 @@ async def test_client_cannot_choose_another_org_at_login_or_via_token_claim(
     client: httpx.AsyncClient,
 ) -> None:
     suffix = uuid4().hex[:8]
-    email = f"admin-{suffix}@acme.example"
+    domain_a = f"acme-{suffix}.example"
+    email = f"admin-{suffix}@{domain_a}"
     password = "strong-password-123"
 
     async with async_session_factory() as session:
@@ -157,11 +158,18 @@ async def test_client_cannot_choose_another_org_at_login_or_via_token_claim(
     assert token_res.status_code == 200, token_res.text
     assert decode_access_token(token_res.json()["access_token"])["org"] == str(org_a.id)
 
-    # Admin user creation must ignore any request org_id and bind to principal.org_id.
+    # Allow org_a's domain, then verify admin user creation ignores request org_id and binds to principal.org_id.
+    domains_res = await client.put(
+        "/api/v1/auth/domains",
+        json={"domains": [domain_a]},
+        headers={"Authorization": f"Bearer {login_data['access']}"},
+    )
+    assert domains_res.status_code == 200, domains_res.text
+
     created_res = await client.post(
         "/api/v1/auth/users",
         json={
-            "email": f"member-{suffix}@acme.example",
+            "email": f"member-{suffix}@{domain_a}",
             "password": password,
             "role": "sales",
             "org_id": str(org_b.id),
@@ -232,6 +240,10 @@ async def test_new_organization_starts_empty_and_copies_nothing(client: httpx.As
     leads_res = await client.get("/api/v1/leads", headers=auth_headers)
     assert leads_res.status_code == 200
     assert leads_res.json()["items"] == []
+
+    domains_res = await client.get("/api/v1/auth/domains", headers=auth_headers)
+    assert domains_res.status_code == 200
+    assert domains_res.json() == {"domains": []}
 
 
 async def test_seeded_organization_and_its_users_still_sign_in(client: httpx.AsyncClient) -> None:

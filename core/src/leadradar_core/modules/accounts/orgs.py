@@ -69,6 +69,7 @@ async def create_organization_user(
     password: str,
     role: Role = "sales",
     full_name: str | None = None,
+    check_domain: bool = False,
 ) -> UserAccount:
     """Create a user belonging strictly to `org_id` after verifying the organization exists."""
     org = await session.get(Org, org_id)
@@ -81,5 +82,6 @@ async def create_organization_user(
             role=role,
             full_name=full_name,
             org_id=org.id,
-        )
+        ),
+        check_domain=check_domain,
     )

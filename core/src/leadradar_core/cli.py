@@ -59,8 +59,10 @@ async def _run_seed(presets: str) -> None:
         else:
             typer.echo(f"Default organization already exists: {org.name}")
 
-        # 2. Seed Admin and Sales Users
+        # 2. Seed Default Domain & Admin and Sales Users
         auth_service = AuthService(session)
+        if not await auth_service.list_domains(settings.DEFAULT_ORG_ID):
+            await auth_service.replace_domains(settings.DEFAULT_ORG_ID, ["leadradar.ai"])
         default_users = [
             ("admin@leadradar.ai", "admin12345!", "LeadRadar Admin", "admin"),
             ("sales@leadradar.ai", "sales12345!", "LeadRadar Sales", "sales"),
@@ -76,7 +78,8 @@ async def _run_seed(presets: str) -> None:
                         full_name=full_name,
                         role=role,  # type: ignore
                         org_id=settings.DEFAULT_ORG_ID,
-                    )
+                    ),
+                    check_domain=False,
                 )
                 typer.echo(f"Created user: {user.email} (role: {user.role})")
             else:

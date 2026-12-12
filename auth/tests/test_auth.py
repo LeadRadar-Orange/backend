@@ -2,6 +2,14 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
+from leadradar_auth import (
+    InvalidEmailDomainError,
+    OrgDomainsUpdate,
+    extract_email_domain,
+    is_domain_allowed,
+    normalize_domain,
+    normalize_domains,
+)
 from leadradar_auth.schemas import LoginIn, Principal, UserOut, UserUpdate
 from leadradar_auth.security import (
     create_access_token,
@@ -79,3 +87,31 @@ def test_login_ignores_client_org_and_user_update_forbids_org():
         last_login_at=datetime.now(UTC),
     )
     assert out.org_id == org_id
+
+
+def test_email_domain_normalization_and_exact_matching():
+    assert normalize_domain(" @Orange.COM ") == "orange.com"
+    assert normalize_domain("mail.orange.com") == "mail.orange.com"
+    assert normalize_domains(["@Orange.com", "orange.com", " MAIL.orange.com "]) == [
+        "mail.orange.com",
+        "orange.com",
+    ]
+    assert extract_email_domain("Alice@Mail.Orange.COM ") == "mail.orange.com"
+
+    assert is_domain_allowed("a@orange.com", ["orange.com"]) is True
+    assert is_domain_allowed("A@ORANGE.COM", ["@orange.com"]) is True
+    assert is_domain_allowed("a@gmail.com", ["orange.com"]) is False
+    # Subdomain matches only when that exact subdomain is listed.
+    assert is_domain_allowed("a@mail.orange.com", ["orange.com"]) is False
+    assert is_domain_allowed("a@mail.orange.com", ["orange.com", "mail.orange.com"]) is True
+    # Empty list refuses every email.
+    assert is_domain_allowed("a@orange.com", []) is False
+
+    for bad in ("", "@", "orange", ".orange.com", "orange..com", "bad domain.com", "a@b.com"):
+        with pytest.raises(InvalidEmailDomainError):
+            normalize_domain(bad)
+        with pytest.raises(ValidationError):
+            OrgDomainsUpdate.model_validate({"domains": [bad]})
+
+    parsed = OrgDomainsUpdate.model_validate({"domains": ["@Orange.COM", "orange.com"]})
+    assert parsed.domains == ["orange.com"]
