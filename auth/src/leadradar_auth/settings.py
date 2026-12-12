@@ -46,5 +46,16 @@ class AuthSettings(BaseSettings):
     LOGIN_RATE_LIMIT: int = 5
     LOGIN_RATE_WINDOW_S: int = 60
 
+    # Google OAuth (disabled until CLIENT_ID, CLIENT_SECRET, and REDIRECT_URI are set)
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    GOOGLE_REDIRECT_URI: str = ""
+    GOOGLE_ALLOWED_REDIRECTS: str = ""
+    GOOGLE_STATE_TTL_S: int = 600
+    GOOGLE_STATE_COOKIE_NAME: str = "lr_oauth_state"
+    GOOGLE_AUTH_URL: str = "https://accounts.google.com/o/oauth2/v2/auth"
+    GOOGLE_TOKEN_URL: str = "https://oauth2.googleapis.com/token"
+    GOOGLE_USERINFO_URL: str = "https://openidconnect.googleapis.com/v1/userinfo"
+
 
 auth_settings = AuthSettings()
