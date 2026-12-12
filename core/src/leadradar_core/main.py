@@ -128,7 +128,14 @@ def create_app() -> FastAPI:
     from leadradar_core.modules.outreach.router import router as outreach_router
     from leadradar_core.modules.runs.router import router as runs_router
 
-    app.include_router(create_auth_router(get_session=get_unscoped_db_session), prefix="/api/v1")
+    origin = settings.PUBLIC_ORIGIN.rstrip("/")
+    app.include_router(
+        create_auth_router(
+            get_session=get_unscoped_db_session,
+            default_google_redirects=(f"{origin}/prospects", origin),
+        ),
+        prefix="/api/v1",
+    )
     app.include_router(meta_router, prefix="/api/v1")
     app.include_router(config_router, prefix="/api/v1")
     app.include_router(config_suggest_router, prefix="/api/v1")

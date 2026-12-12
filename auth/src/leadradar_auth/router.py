@@ -1,10 +1,11 @@
 from collections import defaultdict
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, NoReturn
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +14,19 @@ from leadradar_auth.domains import (
     DomainConflictError,
     EmailDomainNotAllowedError,
     InvalidEmailDomainError,
+)
+from leadradar_auth.google import (
+    GoogleOAuthClient,
+    GoogleOAuthError,
+    GoogleRedirectNotAllowedError,
+    GoogleStateError,
+    build_google_authorize_url,
+    create_oauth_state,
+    get_google_oauth_client,
+    is_google_configured,
+    parse_allowed_redirects,
+    resolve_redirect_target,
+    verify_oauth_state,
 )
 from leadradar_auth.schemas import (
     LoginIn,
@@ -69,8 +83,23 @@ def reset_login_rate_limit() -> None:
     _login_attempts.clear()
 
 
+def _clear_state_cookie_header() -> str:
+    secure = "; Secure" if auth_settings.COOKIE_SECURE else ""
+    return f"{auth_settings.GOOGLE_STATE_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{secure}"
+
+
+def _fail_google_login() -> NoReturn:
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="invalid_credentials",
+        headers={"Set-Cookie": _clear_state_cookie_header()},
+    )
+
+
 def create_auth_router(
     get_session: Callable[[], AsyncIterator[AsyncSession]],
+    *,
+    default_google_redirects: Sequence[str] = (),
 ) -> APIRouter:
     configure_user_lookup(get_session)
     router = APIRouter(prefix="/auth", tags=["auth"])
@@ -301,5 +330,103 @@ def create_auth_router(
                 detail=str(e),
             ) from e
         return OrgDomainsOut(domains=domains)
+
+    @router.get("/google/login")
+    async def google_login(redirect_to: str | None = None) -> RedirectResponse:
+        if not is_google_configured(auth_settings):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Google sign-in is not configured",
+            )
+        allowlist = parse_allowed_redirects(auth_settings.GOOGLE_ALLOWED_REDIRECTS, default_google_redirects)
+        try:
+            target = resolve_redirect_target(redirect_to, allowlist)
+        except GoogleRedirectNotAllowedError as e:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="redirect_not_allowed",
+            ) from e
+
+        state_token, nonce = create_oauth_state(target, settings=auth_settings)
+        res = RedirectResponse(
+            url=build_google_authorize_url(state_token, settings=auth_settings),
+            status_code=status.HTTP_302_FOUND,
+        )
+        res.set_cookie(
+            key=auth_settings.GOOGLE_STATE_COOKIE_NAME,
+            value=nonce,
+            max_age=auth_settings.GOOGLE_STATE_TTL_S,
+            httponly=True,
+            secure=bool(auth_settings.COOKIE_SECURE),
+            samesite="lax",
+            path="/",
+        )
+        return res
+
+    @router.get("/google/callback")
+    async def google_callback(
+        request: Request,
+        session: Annotated[AsyncSession, Depends(get_session)],
+        google_client: Annotated[GoogleOAuthClient, Depends(get_google_oauth_client)],
+        code: str | None = None,
+        state: str | None = None,
+        error: str | None = None,
+    ) -> RedirectResponse:
+        if not is_google_configured(auth_settings):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Google sign-in is not configured",
+            )
+        if error or not code or not state:
+            _fail_google_login()
+
+        cookie_nonce = request.cookies.get(auth_settings.GOOGLE_STATE_COOKIE_NAME)
+        try:
+            raw_redirect = verify_oauth_state(state, cookie_nonce, settings=auth_settings)
+        except GoogleStateError:
+            _fail_google_login()
+
+        allowlist = parse_allowed_redirects(auth_settings.GOOGLE_ALLOWED_REDIRECTS, default_google_redirects)
+        try:
+            redirect_target = resolve_redirect_target(raw_redirect, allowlist)
+        except GoogleRedirectNotAllowedError as e:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="redirect_not_allowed",
+                headers={"Set-Cookie": _clear_state_cookie_header()},
+            ) from e
+
+        try:
+            userinfo = await google_client.exchange_code(code, redirect_uri=auth_settings.GOOGLE_REDIRECT_URI)
+        except GoogleOAuthError:
+            _fail_google_login()
+
+        if not userinfo.email_verified or not userinfo.email.strip():
+            _fail_google_login()
+
+        result = await AuthService(session).authenticate_verified_email(userinfo.email)
+        if result is None:
+            _fail_google_login()
+
+        _user, principal = result
+        token = create_access_token(principal)
+        res = RedirectResponse(url=redirect_target, status_code=status.HTTP_302_FOUND)
+        res.set_cookie(
+            key=auth_settings.COOKIE_NAME,
+            value=token,
+            max_age=auth_settings.ACCESS_TTL_MIN * 60,
+            httponly=True,
+            secure=bool(auth_settings.COOKIE_SECURE),
+            samesite="lax",
+            path="/",
+        )
+        res.delete_cookie(
+            key=auth_settings.GOOGLE_STATE_COOKIE_NAME,
+            path="/",
+            httponly=True,
+            secure=bool(auth_settings.COOKIE_SECURE),
+            samesite="lax",
+        )
+        return res
 
     return router
