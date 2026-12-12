@@ -43,8 +43,12 @@ def count_queries() -> Iterator[list[str]]:
     statements: list[str] = []
 
     def listener(conn, cursor, statement, *args):
-        # The per-request user check of auth (dependencies._load_principal) is not part of the endpoint.
-        if "auth.user_account" not in statement:
+        # The per-request user check and per-transaction RLS setup are not part of the endpoint's queries.
+        if (
+            "auth.user_account" not in statement
+            and "set_config" not in statement
+            and not statement.startswith("SET LOCAL ROLE ")
+        ):
             statements.append(statement)
 
     event.listen(engine.sync_engine, "before_cursor_execute", listener)

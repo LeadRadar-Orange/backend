@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from leadradar_auth import auth_settings, create_auth_router
 from sqlalchemy import text
 
-from leadradar_core.db.session import engine, get_db_session
+from leadradar_core.db.session import engine, get_unscoped_db_session
 from leadradar_core.errors import ERROR_RESPONSES, register_exception_handlers
 from leadradar_core.logging import setup_logging
 from leadradar_core.security import OriginCheckMiddleware, configure_security, is_dev_env
@@ -128,7 +128,7 @@ def create_app() -> FastAPI:
     from leadradar_core.modules.outreach.router import router as outreach_router
     from leadradar_core.modules.runs.router import router as runs_router
 
-    app.include_router(create_auth_router(get_session=get_db_session), prefix="/api/v1")
+    app.include_router(create_auth_router(get_session=get_unscoped_db_session), prefix="/api/v1")
     app.include_router(meta_router, prefix="/api/v1")
     app.include_router(config_router, prefix="/api/v1")
     app.include_router(config_suggest_router, prefix="/api/v1")
