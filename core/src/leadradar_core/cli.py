@@ -8,12 +8,13 @@ import typer
 from leadradar_auth.schemas import UserCreate
 from leadradar_auth.service import AuthService
 
-from leadradar_core.db.session import async_session_factory
+from leadradar_core.db.session import async_session_factory, engine
 from leadradar_core.modules.accounts.orgs import create_organization, ensure_default_organization
 from leadradar_core.modules.config.models import (
     Service,
 )
 from leadradar_core.modules.config.presets import UnknownPreset, create_service_from_preset
+from leadradar_core.modules.signup.service import approve_registration_request
 from leadradar_core.settings import settings
 
 app = typer.Typer(help="LeadRadar Core CLI")
@@ -119,6 +120,39 @@ def create_org_command(
         asyncio.run(_create_org(name))
     except Exception as exc:
         typer.echo(f"Error creating organization: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
+async def _approve_signup(request_id: UUID, password: str) -> None:
+    try:
+        async with async_session_factory() as session:
+            result = await approve_registration_request(session, request_id, password)
+            typer.echo(
+                f"Approved request {result.request.id}: organization '{result.org.name}' ({result.org.id}), "
+                f"admin {result.user.email} ({result.user.id}), domains={result.domains}"
+            )
+    finally:
+        await engine.dispose()
+
+
+@app.command("approve-signup")
+def approve_signup_command(
+    request_id: str = typer.Argument(..., help="Pending registration request UUID"),
+    password: str = typer.Option(
+        ...,
+        "--password",
+        "-p",
+        prompt=True,
+        hide_input=True,
+        help="Initial password for the organization's first admin",
+    ),
+) -> None:
+    """Approve a pending registration request into a new organization and first admin."""
+    try:
+        parsed_id = UUID(request_id)
+        asyncio.run(_approve_signup(parsed_id, password))
+    except Exception as exc:
+        typer.echo(f"Error approving signup request: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
 

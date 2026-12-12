@@ -74,7 +74,13 @@ class AuthService:
     async def list_domains(self, org_id: UUID) -> list[str]:
         return await self.domains.list_by_org(org_id)
 
-    async def replace_domains(self, org_id: UUID, raw_domains: Sequence[str]) -> list[str]:
+    async def replace_domains(
+        self,
+        org_id: UUID,
+        raw_domains: Sequence[str],
+        *,
+        commit: bool = True,
+    ) -> list[str]:
         normalized = normalize_domains(raw_domains)
         conflicts = await self.domains.find_conflicts(org_id, normalized)
         if conflicts:
@@ -83,9 +89,11 @@ class AuthService:
             )
         try:
             updated = await self.domains.replace_for_org(org_id, normalized)
-            await self.session.commit()
+            if commit:
+                await self.session.commit()
         except IntegrityError as exc:
-            await self.session.rollback()
+            if commit:
+                await self.session.rollback()
             raise DomainConflictError("Domain already belongs to another organization") from exc
         return updated
 
@@ -93,7 +101,13 @@ class AuthService:
         domain = extract_email_domain(email)
         return await self.domains.is_domain_allowed(org_id, domain)
 
-    async def create_user(self, user_in: UserCreate, *, check_domain: bool = True) -> UserAccount:
+    async def create_user(
+        self,
+        user_in: UserCreate,
+        *,
+        check_domain: bool = True,
+        commit: bool = True,
+    ) -> UserAccount:
         normalized_email = user_in.email.strip().lower()
         target_org_id = user_in.org_id or auth_settings.DEFAULT_ORG_ID
         if check_domain and not await self.is_email_allowed(target_org_id, normalized_email):
@@ -113,7 +127,8 @@ class AuthService:
             is_active=True,
         )
         created = await self.repo.create(user)
-        await self.session.commit()
+        if commit:
+            await self.session.commit()
         return created
 
     async def get_by_id(self, user_id: UUID, *, org_id: UUID | None = None) -> UserAccount | None:
