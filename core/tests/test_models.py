@@ -36,6 +36,7 @@ def test_auth_metadata_tables_and_schemas():
 
     expected_auth_tables = {
         "auth.user_account",
+        "auth.org_email_domain",
     }
 
     actual_auth_tables = set(auth_metadata.tables.keys())

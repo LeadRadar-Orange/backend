@@ -9,9 +9,16 @@ from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from leadradar_auth.dependencies import configure_user_lookup, get_current_principal, require_roles
+from leadradar_auth.domains import (
+    DomainConflictError,
+    EmailDomainNotAllowedError,
+    InvalidEmailDomainError,
+)
 from leadradar_auth.schemas import (
     LoginIn,
     LoginResponse,
+    OrgDomainsOut,
+    OrgDomainsUpdate,
     Principal,
     TokenResponse,
     UserCreate,
@@ -222,6 +229,16 @@ def create_auth_router(
         try:
             user = await service.create_user(scoped_user)
             return UserOut.model_validate(user)
+        except EmailDomainNotAllowedError as e:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(e),
+            ) from e
+        except InvalidEmailDomainError as e:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(e),
+            ) from e
         except ValueError as e:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -247,5 +264,42 @@ def create_auth_router(
                 detail="User not found",
             )
         return UserOut.model_validate(updated)
+
+    @router.get(
+        "/domains",
+        response_model=OrgDomainsOut,
+        dependencies=[Depends(require_roles("admin"))],
+    )
+    async def list_org_domains(
+        principal: Annotated[Principal, Depends(get_current_principal)],
+        session: Annotated[AsyncSession, Depends(get_session)],
+    ) -> OrgDomainsOut:
+        service = AuthService(session)
+        return OrgDomainsOut(domains=await service.list_domains(principal.org_id))
+
+    @router.put(
+        "/domains",
+        response_model=OrgDomainsOut,
+        dependencies=[Depends(require_roles("admin"))],
+    )
+    async def replace_org_domains(
+        body: OrgDomainsUpdate,
+        principal: Annotated[Principal, Depends(get_current_principal)],
+        session: Annotated[AsyncSession, Depends(get_session)],
+    ) -> OrgDomainsOut:
+        service = AuthService(session)
+        try:
+            domains = await service.replace_domains(principal.org_id, body.domains)
+        except DomainConflictError as e:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(e),
+            ) from e
+        except InvalidEmailDomainError as e:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(e),
+            ) from e
+        return OrgDomainsOut(domains=domains)
 
     return router
