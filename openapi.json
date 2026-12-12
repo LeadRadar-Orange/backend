@@ -5159,6 +5159,48 @@
           }
         }
       }
+    },
+    "/api/v1/signup/requests": {
+      "post": {
+        "tags": [
+          "signup"
+        ],
+        "summary": "Create Registration Request",
+        "description": "Store a pending company registration request without creating a user, organization, or session.",
+        "operationId": "create_registration_request_api_v1_signup_requests_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegistrationRequestCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrationRequestOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -9622,6 +9664,72 @@
           "updated"
         ],
         "title": "ReadAllOut"
+      },
+      "RegistrationRequestCreate": {
+        "properties": {
+          "company_name": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Company Name"
+          },
+          "country": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Country"
+          },
+          "contact_name": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Contact Name"
+          },
+          "work_email": {
+            "type": "string",
+            "format": "email",
+            "title": "Work Email"
+          },
+          "phone": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Phone"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "company_name",
+          "country",
+          "contact_name",
+          "work_email",
+          "phone"
+        ],
+        "title": "RegistrationRequestCreate"
+      },
+      "RegistrationRequestOut": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "pending",
+            "title": "Status",
+            "default": "pending"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "Registration request received. Our team will be in touch."
+          }
+        },
+        "type": "object",
+        "title": "RegistrationRequestOut"
       },
       "RescoreResult": {
         "properties": {

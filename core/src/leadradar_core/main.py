@@ -127,6 +127,7 @@ def create_app() -> FastAPI:
     from leadradar_core.modules.meta.router import router as meta_router
     from leadradar_core.modules.outreach.router import router as outreach_router
     from leadradar_core.modules.runs.router import router as runs_router
+    from leadradar_core.modules.signup.router import router as signup_router
 
     origin = settings.PUBLIC_ORIGIN.rstrip("/")
     app.include_router(
@@ -149,6 +150,7 @@ def create_app() -> FastAPI:
     app.include_router(alerts_router, prefix="/api/v1")
     app.include_router(integrations_router, prefix="/api/v1")
     app.include_router(dashboard_router, prefix="/api/v1")
+    app.include_router(signup_router, prefix="/api/v1")
 
     return app
 

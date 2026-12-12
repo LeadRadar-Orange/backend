@@ -36,6 +36,10 @@ class AppSettings(BaseSettings):
     IMPORT_MAX_BYTES: int = 5 * 1024 * 1024
     IMPORT_MAX_ROWS: int = 5000
 
+    # Public signup request rate limit per client IP
+    SIGNUP_RATE_LIMIT: int = 5
+    SIGNUP_RATE_WINDOW_S: int = 300
+
     # Feature flags
     FEATURE_OUTREACH: bool = True
     FEATURE_ALERTS: bool = False

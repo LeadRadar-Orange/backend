@@ -64,7 +64,7 @@ WORKER_RLS_TABLES = (
 
 async def test_rls_policies_cover_every_core_tenant_table() -> None:
     expected = {f"core.{table}" for table in TENANT_TABLES}
-    assert set(core_metadata.tables) - {"core.org"} == expected
+    assert set(core_metadata.tables) - {"core.org", "core.registration_request"} == expected
 
     async with async_session_factory() as session:
         role_row = (
