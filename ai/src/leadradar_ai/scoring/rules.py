@@ -1,7 +1,7 @@
-"""Disqualification rules (SPEC §1.7.5): exclude → disqualified, cap → priority ≤ cap_value, flag → warning.
+"""Disqualification, priority-cap, and warning rules evaluated during scoring.
 
-A rule whose input is unknown (e.g. employees is None) does not fire: missing data is a data gap,
-not a verdict.
+Rules whose required company attribute is missing do not fire; missing data is surfaced as a
+data gap rather than a disqualification verdict.
 """
 
 from leadradar_ai.contracts import (
@@ -13,72 +13,23 @@ from leadradar_ai.contracts import (
 )
 
 
-def _norm_domain(domain: str) -> str:
-    d = domain.strip().lower()
-    return d.removeprefix("www.")
-
-
-def _firmographic(company: CompanyProfile, cond: FirmographicCondition) -> bool:
-    actual = getattr(company, cond.field)
-    if actual is None:
-        return False
-    if isinstance(actual, str):
-        actual = actual.casefold()
-    expected = cond.value
-    if isinstance(expected, str):
-        expected = expected.casefold()
-    elif isinstance(expected, list):
-        expected = [v.casefold() if isinstance(v, str) else v for v in expected]
-
-    if isinstance(actual, list):  # industry_ids, tags
-        values = {v.casefold() for v in actual}
-        if not values:
-            return False
-        wanted = set(expected) if isinstance(expected, list) else {expected}
-        if cond.op in ("in", "intersects", "eq"):
-            return bool(values & wanted)
-        if cond.op == "not_in":
-            return not values & wanted
-        return False
-
-    match cond.op:
-        case "lt":
-            return actual < expected
-        case "gt":
-            return actual > expected
-        case "eq":
-            return actual == expected
-        case "in" | "intersects":
-            return actual in expected
-        case "not_in":
-            return actual not in expected
-    return False
-
-
-def _list(company: CompanyProfile, cond: ListCondition) -> bool:
-    listed = {_norm_domain(d) for d in cond.domains}
-    own = {_norm_domain(company.domain), *(_norm_domain(d) for d in company.own_domains)}
-    return bool(listed & own)
-
-
-def _signal(cond: SignalCondition, strengths: dict[str, float]) -> bool:
-    return strengths.get(cond.question_key, 0.0) >= cond.min_strength
-
-
 def evaluate_rules(
-    company: CompanyProfile, rules: list[RuleConfig], strengths: dict[str, float] | None = None
+    company: CompanyProfile,
+    rules: list[RuleConfig],
+    strengths: dict[str, float] | None = None,
 ) -> list[dict]:
-    """Rules that fire. `strengths` maps question key → s_q (needed by kind="signal")."""
-    strengths = strengths or {}
-    hits = []
+    """Evaluate all configured rules and return hit descriptors for every rule that fires."""
+    question_strengths = strengths or {}
+    hits: list[dict] = []
     for rule in rules:
-        cond = rule.parsed_condition()
-        if isinstance(cond, FirmographicCondition):
-            fired = _firmographic(company, cond)
-        elif isinstance(cond, ListCondition):
-            fired = _list(company, cond)
+        condition = rule.parsed_condition()
+        if isinstance(condition, FirmographicCondition):
+            fired = _matches_firmographic(company, condition)
+        elif isinstance(condition, ListCondition):
+            fired = _matches_domain_list(company, condition)
         else:
-            fired = _signal(cond, strengths)
+            fired = _matches_signal(condition, question_strengths)
+
         if fired:
             hits.append(
                 {
@@ -90,3 +41,60 @@ def evaluate_rules(
                 }
             )
     return hits
+
+
+def _matches_firmographic(company: CompanyProfile, condition: FirmographicCondition) -> bool:
+    actual = getattr(company, condition.field)
+    if actual is None:
+        return False
+
+    expected = _normalize_expected(condition.value)
+    if isinstance(actual, list):
+        actual_values = {item.casefold() for item in actual}
+        if not actual_values:
+            return False
+        wanted = set(expected) if isinstance(expected, list) else {expected}
+        if condition.op in ("in", "intersects", "eq"):
+            return bool(actual_values & wanted)
+        if condition.op == "not_in":
+            return not (actual_values & wanted)
+        return False
+
+    comparable = actual.casefold() if isinstance(actual, str) else actual
+    match condition.op:
+        case "lt":
+            return comparable < expected
+        case "gt":
+            return comparable > expected
+        case "eq":
+            return comparable == expected
+        case "in" | "intersects":
+            return comparable in expected
+        case "not_in":
+            return comparable not in expected
+    return False
+
+
+def _matches_domain_list(company: CompanyProfile, condition: ListCondition) -> bool:
+    listed = {_normalize_domain(domain) for domain in condition.domains}
+    company_domains = {
+        _normalize_domain(company.domain),
+        *(_normalize_domain(domain) for domain in company.own_domains),
+    }
+    return bool(listed & company_domains)
+
+
+def _matches_signal(condition: SignalCondition, strengths: dict[str, float]) -> bool:
+    return strengths.get(condition.question_key, 0.0) >= condition.min_strength
+
+
+def _normalize_domain(domain: str) -> str:
+    return domain.strip().lower().removeprefix("www.")
+
+
+def _normalize_expected(value: object) -> object:
+    if isinstance(value, str):
+        return value.casefold()
+    if isinstance(value, list):
+        return [item.casefold() if isinstance(item, str) else item for item in value]
+    return value

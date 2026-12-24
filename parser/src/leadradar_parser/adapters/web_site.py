@@ -1,3 +1,5 @@
+"""Company website crawler driven by sitemaps, homepage navigation, and newsroom listings."""
+
 import re
 import zlib
 from collections import deque
@@ -24,13 +26,35 @@ MIN_PAGE_CHARS = 300
 LOCALE_SEGMENT = re.compile(r"^(?:[a-z]{2}|global)(?:[-_][a-z]{2})?$")
 KIND_ORDER = ("news", "strategy", "ir", "about", "careers", "other")
 ASSET_SUFFIXES = (
-    ".pdf", ".jpg", ".jpeg", ".png", ".gif", ".svg", ".webp", ".ico", ".css", ".js", ".json", ".xml",
-    ".zip", ".gz", ".mp3", ".mp4", ".mov", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
-)  # fmt: skip
+    ".pdf",
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".gif",
+    ".svg",
+    ".webp",
+    ".ico",
+    ".css",
+    ".js",
+    ".json",
+    ".xml",
+    ".zip",
+    ".gz",
+    ".mp3",
+    ".mp4",
+    ".mov",
+    ".doc",
+    ".docx",
+    ".xls",
+    ".xlsx",
+    ".ppt",
+    ".pptx",
+)
 
 
 @lru_cache
 def page_patterns() -> dict[str, tuple[str, ...]]:
+    """Load URL path classification tokens from packaged taxonomy YAML."""
     data = load_data("url_patterns.yaml")
     if not isinstance(data, dict):
         raise ValueError("url_patterns.yaml must contain a mapping")
@@ -38,6 +62,7 @@ def page_patterns() -> dict[str, tuple[str, ...]]:
 
 
 def page_kind(url: str) -> str:
+    """Classify a company URL into a page category using path segments."""
     segments = _segments(url)
     for kind, tokens in page_patterns().items():
         for token in tokens:
@@ -49,66 +74,86 @@ def page_kind(url: str) -> str:
 
 
 class WebsiteAdapter:
+    """Collect balanced, deduplicated company web pages plus depth-1 newsroom articles."""
+
     id = "website"
     source_type = "website"
     requires_env = None
     rate_limit = RateLimit(requests=1, per_seconds=1, scope="host")
 
     async def fetch(
-        self, company: ResolvedCompany, plan: CollectPlan, http: HttpClient
+        self,
+        company: ResolvedCompany,
+        plan: CollectPlan,
+        http: HttpClient,
     ) -> AsyncIterator[Document]:
         roots = _site_roots(company)
         candidates = await self._candidate_urls(company, http, roots)
         newsroom = canonicalize_url(company.newsroom_url) if company.newsroom_url else None
+
         queue = deque(_select(candidates, plan, newsroom, company.domain))
         queued = set(queue)
         articles: deque[str] = deque()
-        article_count = 0
+        discovered_articles = 0
+
         max_documents = min(plan.max_website_pages, plan.max_items_per_source)
         max_fetches = plan.max_website_pages * 2
-        emitted = fetches = 0
+        emitted = 0
+        fetches = 0
+
         while (articles or queue) and emitted < max_documents and fetches < max_fetches:
             is_article = bool(articles)
             url = articles.popleft() if is_article else queue.popleft()
             lastmod = candidates.get(url)
             if is_article and lastmod is not None and lastmod < plan.since:
                 continue
+
             fetches += 1
             try:
                 response = await http.get(url)
             except ParserError:
                 continue
+
             final_url = str(response.url)
             if not is_html(response) or not _is_own(final_url, roots):
                 continue
+
             kind = "news" if is_article else page_kind(url)
             if not is_article and kind == "news" and _is_listing(url, newsroom):
-                for link in _article_links(response.text, final_url, url, roots):
-                    if article_count >= MAX_ARTICLES:
-                        break
-                    if link not in queued:
-                        queued.add(link)
-                        articles.append(link)
-                        article_count += 1
-            page = await extract_page(response.text, final_url)
-            if page is None or len(page.text) < MIN_PAGE_CHARS:
+                discovered_articles = _enqueue_articles(
+                    document=response.text,
+                    final_url=final_url,
+                    listing_url=url,
+                    roots=roots,
+                    queued=queued,
+                    articles=articles,
+                    current_count=discovered_articles,
+                )
+
+            extracted = await extract_page(response.text, final_url)
+            if extracted is None or len(extracted.text) < MIN_PAGE_CHARS:
                 continue
-            published_at = utc_datetime(page.date) or lastmod
+
+            published_at = utc_datetime(extracted.date) or lastmod
             if is_article and published_at is not None and published_at < plan.since:
                 continue
+
             yield make_document(
                 source_type="website",
                 source_name=self.id,
                 url=final_url,
-                title=page.title or _html_title(response.text),
-                text=page.text,
+                title=extracted.title or _html_title(response.text),
+                text=extracted.text,
                 published_at=published_at,
                 meta={"page_kind": kind, "depth": int(is_article)},
             )
             emitted += 1
 
     async def _candidate_urls(
-        self, company: ResolvedCompany, http: HttpClient, roots: set[str]
+        self,
+        company: ResolvedCompany,
+        http: HttpClient,
+        roots: set[str],
     ) -> dict[str, datetime | None]:
         homepage = company.homepage_url
         candidates: dict[str, datetime | None] = {canonicalize_url(homepage): None}
@@ -124,10 +169,10 @@ class WebsiteAdapter:
                     break
 
         try:
-            homepage_response = await http.get(homepage)
-            base = str(homepage_response.url)
-            for href in html.fromstring(homepage_response.text).xpath("//a[@href]/@href"):
-                absolute = urljoin(base, str(href))
+            response = await http.get(homepage)
+            base_url = str(response.url)
+            for href in html.fromstring(response.text).xpath("//a[@href]/@href"):
+                absolute = urljoin(base_url, str(href))
                 if _is_candidate(absolute, roots):
                     candidates.setdefault(canonicalize_url(absolute), None)
         except (ParserError, etree.ParserError, ValueError):
@@ -136,34 +181,28 @@ class WebsiteAdapter:
 
 
 async def sitemap_entries(
-    company: ResolvedCompany, http: HttpClient, roots: set[str]
+    company: ResolvedCompany,
+    http: HttpClient,
+    roots: set[str],
 ) -> AsyncIterator[tuple[str, datetime | None]]:
-    """(loc, lastmod) of every own-site URL in the company sitemaps: robots.txt `Sitemap:` first, else the
-    default paths; ≤ MAX_SITEMAPS files and ≤ MAX_SITEMAP_URLS entries. Assets (PDF…) are included."""
-    homepage = company.homepage_url
-    # The company domain first: homepages often geo-redirect to a regional or product site.
-    sitemaps: list[str] = []
-    for origin in dict.fromkeys((f"https://{company.domain}/", homepage)):
-        try:
-            sitemaps += [url for url in await http.robots_sitemaps(origin) if _is_own(url, roots)]
-        except ParserError:
-            continue
-    sitemaps = list(dict.fromkeys(sitemaps))
-    if not sitemaps:
-        sitemaps = [urljoin(homepage, "/sitemap.xml"), urljoin(homepage, "/sitemap_index.xml")]
-
+    """Yield `(loc, lastmod)` entries from robots.txt sitemaps or default sitemap paths."""
+    sitemaps = await _discover_sitemaps(company, http, roots)
+    queue = deque(sitemaps)
     visited: set[str] = set()
     emitted = 0
-    while sitemaps and len(visited) < MAX_SITEMAPS and emitted < MAX_SITEMAP_URLS:
-        sitemap_url = sitemaps.pop(0)
+
+    while queue and len(visited) < MAX_SITEMAPS and emitted < MAX_SITEMAP_URLS:
+        sitemap_url = queue.popleft()
         if sitemap_url in visited:
             continue
         visited.add(sitemap_url)
+
         try:
             response = await http.get(sitemap_url)
             root = _parse_xml(response.content)
         except (ParserError, etree.XMLSyntaxError, zlib.error):
             continue
+
         for node in root.xpath("//*[local-name()='url']"):
             locations = node.xpath("./*[local-name()='loc']/text()")
             location = str(locations[0]).strip() if locations else ""
@@ -174,53 +213,98 @@ async def sitemap_entries(
             emitted += 1
             if emitted >= MAX_SITEMAP_URLS:
                 return
-        for location in root.xpath("//*[local-name()='sitemap']/*[local-name()='loc']/text()"):
-            sitemaps.append(str(location).strip())
+
+        for child in root.xpath("//*[local-name()='sitemap']/*[local-name()='loc']/text()"):
+            queue.append(str(child).strip())
+
+
+async def _discover_sitemaps(
+    company: ResolvedCompany,
+    http: HttpClient,
+    roots: set[str],
+) -> list[str]:
+    homepage = company.homepage_url
+    found: list[str] = []
+    # Check primary domain first because homepages often geo-redirect to a regional site.
+    for origin in dict.fromkeys((f"https://{company.domain}/", homepage)):
+        try:
+            found.extend(url for url in await http.robots_sitemaps(origin) if _is_own(url, roots))
+        except ParserError:
+            continue
+    deduped = list(dict.fromkeys(found))
+    if deduped:
+        return deduped
+    return [urljoin(homepage, "/sitemap.xml"), urljoin(homepage, "/sitemap_index.xml")]
+
+
+def _enqueue_articles(
+    *,
+    document: str,
+    final_url: str,
+    listing_url: str,
+    roots: set[str],
+    queued: set[str],
+    articles: deque[str],
+    current_count: int,
+) -> int:
+    count = current_count
+    for link in _article_links(document, final_url, listing_url, roots):
+        if count >= MAX_ARTICLES:
+            break
+        if link not in queued:
+            queued.add(link)
+            articles.append(link)
+            count += 1
+    return count
 
 
 def _select(
-    candidates: dict[str, datetime | None], plan: CollectPlan, newsroom: str | None, domain: str = ""
+    candidates: dict[str, datetime | None],
+    plan: CollectPlan,
+    newsroom: str | None,
+    domain: str = "",
 ) -> list[str]:
-    """Round-robin over page kinds so fresh news does not crowd out strategy, IR and about pages.
-
-    Country copies of the same page (/de-en/about, /fr-en/about…) count once: the global/English copy on the
-    company's primary domain wins.
-    """
-    groups: dict[str, list[str]] = {kind: [] for kind in KIND_ORDER}
+    """Select pages round-robin across page kinds, collapsing multi-locale duplicates."""
+    buckets: dict[str, list[str]] = {kind: [] for kind in KIND_ORDER}
     for url in _one_per_locale(candidates, domain):
-        groups.setdefault(page_kind(url), []).append(url)
+        buckets.setdefault(page_kind(url), []).append(url)
 
     def rank(url: str) -> tuple[int, int, float, int]:
         lastmod = candidates[url]
-        fresh = int(lastmod is not None and lastmod >= plan.since)
-        return (int(url == newsroom), fresh, lastmod.timestamp() if lastmod else 0.0, -len(_segments(url)))
+        is_fresh = int(lastmod is not None and lastmod >= plan.since)
+        timestamp = lastmod.timestamp() if lastmod is not None else 0.0
+        return (int(url == newsroom), is_fresh, timestamp, -len(_segments(url)))
 
-    ordered = [sorted(groups[kind], key=rank, reverse=True) for kind in KIND_ORDER]
+    ordered_groups = [deque(sorted(buckets[kind], key=rank, reverse=True)) for kind in KIND_ORDER]
     selected: list[str] = []
-    while len(selected) < plan.max_website_pages and any(ordered):
-        for group in ordered:
+    while len(selected) < plan.max_website_pages and any(ordered_groups):
+        for group in ordered_groups:
             if group and len(selected) < plan.max_website_pages:
-                selected.append(group.pop(0))
+                selected.append(group.popleft())
     return selected
 
 
 def _one_per_locale(candidates: dict[str, datetime | None], domain: str) -> list[str]:
+    """Keep one localized copy per path, preferring primary domain and English/global variants."""
+
     def preference(url: str) -> tuple[int, int]:
         host = (urlsplit(url).hostname or "").removeprefix("www.")
         locales = [segment for segment in _segments(url) if LOCALE_SEGMENT.match(segment)]
-        english = all("en" in re.split(r"[-_]", locale) for locale in locales)
-        return (
-            0 if host == domain or host.endswith(f".{domain}") else 1,
-            0 if not locales else 1 if english else 2,
-        )
+        is_english = all("en" in re.split(r"[-_]", locale) for locale in locales)
+        domain_rank = 0 if host == domain or host.endswith(f".{domain}") else 1
+        locale_rank = 0 if not locales else 1 if is_english else 2
+        return (domain_rank, locale_rank)
 
     chosen: dict[str, str] = {}
     for url in sorted(candidates, key=preference):
         parts = urlsplit(url)
-        key = "/".join(segment for segment in _segments(url) if not LOCALE_SEGMENT.match(segment))
-        chosen.setdefault(f"{parts.query}|{key}", url)
-    keep = set(chosen.values())
-    return [url for url in candidates if url in keep]
+        locale_free_path = "/".join(
+            segment for segment in _segments(url) if not LOCALE_SEGMENT.match(segment)
+        )
+        chosen.setdefault(f"{parts.query}|{locale_free_path}", url)
+
+    kept = set(chosen.values())
+    return [url for url in candidates if url in kept]
 
 
 def _article_links(document: str, base: str, listing_url: str, roots: set[str]) -> Iterable[str]:
@@ -230,6 +314,7 @@ def _article_links(document: str, base: str, listing_url: str, roots: set[str]) 
         hrefs = html.fromstring(document).xpath("//a[@href]/@href")
     except (etree.ParserError, ValueError):
         return
+
     for href in hrefs:
         link = canonicalize_url(urljoin(base, str(href)))
         if not _is_candidate(link, roots) or "page=" in urlsplit(link).query:
@@ -269,7 +354,8 @@ def _segments(url: str) -> list[str]:
 
 
 def _parse_xml(content: bytes) -> etree._Element:
-    if content[:2] == b"\x1f\x8b":  # gzipped sitemap served without Content-Encoding
+    if content[:2] == b"\x1f\x8b":
+        # Some servers return raw gzipped sitemaps without setting Content-Encoding.
         content = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(content, MAX_SITEMAP_BYTES)
     return etree.fromstring(content, parser=etree.XMLParser(resolve_entities=False, no_network=True))
 

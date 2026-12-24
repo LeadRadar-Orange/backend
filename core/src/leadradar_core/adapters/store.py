@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from leadradar_core.adapters import mapping
+from leadradar_core.db.session import tenant_session
 from leadradar_core.modules.activity import events as domain_events
 from leadradar_core.modules.feedback.models import Feedback
 from leadradar_core.modules.intelligence.models import (
@@ -32,14 +33,14 @@ class SqlAnalysisStore:
     async def documents_without_chunks(self, company_id: UUID) -> list[ai.AnalysisDocument]:
         has_chunks = exists().where(DocumentChunk.document_id == Document.id)
         stmt = select(Document).where(Document.company_id == company_id, ~has_chunks)
-        async with self._sessions() as session:
+        async with tenant_session(self._org_id, self._sessions) as session:
             rows = (await session.execute(stmt)).scalars().all()
         return [mapping.analysis_document(r) for r in rows]
 
     async def save_chunks(self, chunks: list[ai.ChunkIn]) -> None:
         if not chunks:
             return
-        async with self._sessions() as session, session.begin():
+        async with tenant_session(self._org_id, self._sessions) as session, session.begin():
             session.add_all(
                 DocumentChunk(
                     id=c.id,
@@ -68,7 +69,7 @@ class SqlAnalysisStore:
             )
             .order_by(Document.id, DocumentChunk.ord)
         )
-        async with self._sessions() as session:
+        async with tenant_session(self._org_id, self._sessions) as session:
             rows = (await session.execute(stmt)).all()
         snippets = []
         for n, (chunk, doc) in enumerate(rows, start=1):
@@ -98,7 +99,7 @@ class SqlAnalysisStore:
         stmt = select(ExtractionState.fingerprint).where(
             ExtractionState.company_id == company_id, ExtractionState.service_id == service_id
         )
-        async with self._sessions() as session:
+        async with tenant_session(self._org_id, self._sessions) as session:
             return (await session.execute(stmt)).scalar_one_or_none()
 
     async def save_extraction(
@@ -115,7 +116,7 @@ class SqlAnalysisStore:
         Evidence the user marked "incorrect" in an earlier run (same evidence key) comes back already
         rejected: the verdict lives in `feedback`, so it survives any number of re-analyses.
         """
-        async with self._sessions() as session, session.begin():
+        async with tenant_session(self._org_id, self._sessions) as session, session.begin():
             rejected_keys = set(
                 (
                     await session.execute(
@@ -187,7 +188,7 @@ class SqlAnalysisStore:
         stmt = select(Signal).where(
             Signal.company_id == company_id, Signal.service_id == service_id, Signal.status == "active"
         )
-        async with self._sessions() as session:
+        async with tenant_session(self._org_id, self._sessions) as session:
             rows = (await session.execute(stmt)).scalars().all()
         return [mapping.stored_signal(r) for r in rows]
 
@@ -197,7 +198,7 @@ class SqlAnalysisStore:
             LeadScore.service_id == score.service_id,
             LeadScore.is_current.is_(True),
         )
-        async with self._sessions() as session, session.begin():
+        async with tenant_session(self._org_id, self._sessions) as session, session.begin():
             previous = (await session.execute(select(LeadScore).where(current))).scalars().first()
             await session.execute(update(LeadScore).where(current).values(is_current=False))
             row = mapping.lead_score_row(score, self._org_id)

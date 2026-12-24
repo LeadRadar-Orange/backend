@@ -1,3 +1,5 @@
+"""Scoring package public exports."""
+
 from leadradar_ai.scoring.derived import derived_signals
 from leadradar_ai.scoring.engine import (
     assign_tier,

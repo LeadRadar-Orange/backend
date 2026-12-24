@@ -11,6 +11,7 @@ import leadradar_ai as ai
 import redis.asyncio as aioredis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from leadradar_core.db.session import tenant_session
 from leadradar_core.modules.runs import events
 
 
@@ -34,7 +35,7 @@ class RunProgressSink:
         self._org_id = org_id
 
     async def emit(self, event: ai.ProgressEvent) -> None:
-        async with self._sessions() as session, session.begin():
+        async with tenant_session(self._org_id, self._sessions) as session, session.begin():
             row = await events.add_event(
                 session,
                 org_id=self._org_id,

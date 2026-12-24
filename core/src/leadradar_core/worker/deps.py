@@ -2,6 +2,7 @@
 LangGraph checkpointer, Redis for live progress. Per run, `analysis_deps()` binds them to the org."""
 
 import asyncio
+from uuid import UUID
 
 import leadradar_ai as ai
 import leadradar_parser as parser
@@ -32,6 +33,7 @@ class WorkerContext:
     def __init__(self) -> None:
         self.embedder: ai.Embedder | None = None
         self.llm: ai.LLMClient | None = None
+        self._org_llms: dict[UUID, ai.LLMClient] = {}
         self.redis: aioredis.Redis | None = None
         self.checkpointer = None
         self._checkpointer_cm = None
@@ -80,9 +82,24 @@ class WorkerContext:
             await self._checkpointer_cm.__aexit__(None, None, None)
         if self.redis is not None:
             await self.redis.aclose()
+        self._org_llms.clear()
         self.started = False
 
-    def analysis_deps(self, org_id) -> ai.AnalysisDeps:
+    def llm_for(self, org_id: UUID) -> ai.LLMClient:
+        """Return an org-scoped LLM client; preserves test fakes injected on `self.llm`."""
+        if self.llm is not None and not isinstance(self.llm, ai.GeminiClient):
+            return self.llm
+        client = self._org_llms.get(org_id)
+        if client is None:
+            client = ai.GeminiClient.from_settings(
+                ai.LLMSettings(),
+                usage=SqlUsageSink(async_session_factory, org_id),
+                cache=SqlLLMCache(async_session_factory, org_id),
+            )
+            self._org_llms[org_id] = client
+        return client
+
+    def analysis_deps(self, org_id: UUID) -> ai.AnalysisDeps:
         assert self.started and self.llm and self.embedder, "worker context is not started"
         return ai.AnalysisDeps(
             collector=ParserCollector(
@@ -94,7 +111,7 @@ class WorkerContext:
             ),
             store=SqlAnalysisStore(async_session_factory, org_id),
             progress=RunProgressSink(async_session_factory, self.redis, org_id),
-            llm=self.llm,
+            llm=self.llm_for(org_id),
             embedder=self.embedder,
             checkpointer=self.checkpointer,
             max_input_tokens=ai.LLMSettings().max_input_tokens,

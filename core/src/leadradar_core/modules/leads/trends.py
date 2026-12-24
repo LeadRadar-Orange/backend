@@ -135,7 +135,12 @@ def trend_rows_query(org_id, where: Iterable[Any]):
             func.max(strength_rank_expr()).label("strength_rank"),
         )
         .join(
-            SignalQuestion, and_(SignalQuestion.id == Signal.question_id, SignalQuestion.is_active.is_(True))
+            SignalQuestion,
+            and_(
+                SignalQuestion.id == Signal.question_id,
+                SignalQuestion.org_id == org_id,
+                SignalQuestion.is_active.is_(True),
+            ),
         )
         .where(Signal.org_id == org_id, Signal.status == "active", kind.is_not(None), *where)
         .group_by(Signal.company_id, Signal.service_id, kind)

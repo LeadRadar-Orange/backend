@@ -23,7 +23,7 @@ from sqlalchemy import Text, cast, exists, func, or_, select, text
 from structlog import get_logger
 
 from leadradar_core import integrations
-from leadradar_core.db.session import async_session_factory
+from leadradar_core.db.session import async_session_factory, tenant_session
 from leadradar_core.modules.accounts.models import Company
 from leadradar_core.modules.activity.dispatcher import Consumer, dispatch_pending
 from leadradar_core.modules.alerts import service as alerts_service
@@ -69,11 +69,14 @@ async def refresh_tracked_companies(now: datetime | None = None, only_org: UUID 
     now = now or datetime.now(UTC)
     due_before = now - timedelta(hours=settings.REFRESH_MIN_AGE_H)
     runs: list[tuple[UUID, list[UUID], list[UUID]]] = []
-    async with async_session_factory() as session, session.begin():
-        orgs = select(Company.org_id).where(monitored()).group_by(Company.org_id)
-        if only_org is not None:
-            orgs = orgs.where(Company.org_id == only_org)
-        for org_id in (await session.execute(orgs)).scalars().all():
+    if only_org is not None:
+        org_ids = [only_org]
+    else:
+        async with async_session_factory() as session:
+            orgs = select(Company.org_id).where(monitored()).group_by(Company.org_id)
+            org_ids = list((await session.execute(orgs)).scalars().all())
+    for org_id in org_ids:
+        async with tenant_session(org_id) as session, session.begin():
             busy = (
                 await session.execute(
                     select(func.count(AnalysisRun.id)).where(
@@ -157,7 +160,7 @@ async def resume_paused_companies(
 ) -> dict[UUID, list[UUID]]:
     """Re-enqueues companies whose last outcome in a recent run is `paused`; returns {run_id: company_ids}."""
     now = now or datetime.now(UTC)
-    stmt = select(AnalysisRun.id).where(
+    stmt = select(AnalysisRun.id, AnalysisRun.org_id).where(
         AnalysisRun.status.in_(RESUMABLE_RUN),
         AnalysisRun.created_at > now - RESUME_WINDOW,
         AnalysisRun.progress["paused"].as_integer() > 0,
@@ -165,10 +168,10 @@ async def resume_paused_companies(
     if only_org is not None:
         stmt = stmt.where(AnalysisRun.org_id == only_org)
     async with async_session_factory() as session:
-        candidates = (await session.execute(stmt)).scalars().all()
+        candidates = (await session.execute(stmt)).all()
     resumed: dict[UUID, list[UUID]] = {}
-    for run_id in candidates:
-        async with async_session_factory() as session, session.begin():
+    for run_id, org_id in candidates:
+        async with tenant_session(org_id) as session, session.begin():
             # the lock serializes concurrent resume ticks; outcomes are re-read under it
             run = (
                 await session.execute(

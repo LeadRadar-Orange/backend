@@ -58,7 +58,9 @@ async def signals_detected(session: AsyncSession, signals: list[Signal]) -> list
     first = signals[0]
     new_ids = {s.id for s in signals if s.id is not None}
     stmt = select(Signal.id, Signal.question_id, Signal.quote).where(
-        Signal.company_id == first.company_id, Signal.service_id == first.service_id
+        Signal.org_id == first.org_id,
+        Signal.company_id == first.company_id,
+        Signal.service_id == first.service_id,
     )
     seen = {_quote_key(q, text) for sid, q, text in (await session.execute(stmt)).all() if sid not in new_ids}
     fresh = []
@@ -70,12 +72,17 @@ async def signals_detected(session: AsyncSession, signals: list[Signal]) -> list
     if not fresh:
         return []
     company = await session.get(Company, first.company_id)
+    if company is not None and company.org_id != first.org_id:
+        company = None
     service = await session.get(Service, first.service_id)
+    if service is not None and service.org_id != first.org_id:
+        service = None
     weights = dict(
         (
             await session.execute(
                 select(SignalQuestion.id, SignalQuestion.weight).where(
-                    SignalQuestion.id.in_({s.question_id for s in fresh})
+                    SignalQuestion.org_id == first.org_id,
+                    SignalQuestion.id.in_({s.question_id for s in fresh}),
                 )
             )
         ).all()
@@ -126,7 +133,11 @@ async def lead_tier_changed(
     if score.tier == tier_before:
         return None
     company = company or await session.get(Company, score.company_id)
+    if company is not None and company.org_id != org_id:
+        company = None
     service = service or await session.get(Service, score.service_id)
+    if service is not None and service.org_id != org_id:
+        service = None
     payload = {
         "company_id": str(score.company_id),
         "company_name": company.name if company else None,
