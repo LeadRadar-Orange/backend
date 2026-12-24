@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, s
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from leadradar_auth.dependencies import get_current_principal
 from leadradar_auth.schemas import Principal
-from leadradar_core.db.session import async_session_factory, get_db_session
+from leadradar_core.db.session import get_db_session, tenant_session
 from leadradar_core.modules.runs import events, service
 from leadradar_core.modules.runs.models import RUN_TERMINAL_STATUSES, AnalysisRun, RunEvent
 from leadradar_core.modules.runs.schemas import RunCreate, RunOut
@@ -131,7 +131,7 @@ async def retry_failed(
 
 async def _stored_events(run_id: UUID, org_id: UUID, after: int) -> tuple[list[RunEvent], str | None]:
     """run_event rows after `after` and the current run status (a short session: the stream may be long)."""
-    async with async_session_factory() as session:
+    async with tenant_session(org_id) as session:
         rows = (
             (
                 await session.execute(
@@ -144,7 +144,9 @@ async def _stored_events(run_id: UUID, org_id: UUID, after: int) -> tuple[list[R
             .all()
         )
         run_status = (
-            await session.execute(select(AnalysisRun.status).where(AnalysisRun.id == run_id))
+            await session.execute(
+                select(AnalysisRun.status).where(AnalysisRun.id == run_id, AnalysisRun.org_id == org_id)
+            )
         ).scalar_one_or_none()
     return list(rows), run_status
 

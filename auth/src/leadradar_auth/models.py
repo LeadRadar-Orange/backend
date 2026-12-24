@@ -19,7 +19,7 @@ class UserAccount(AuthBase):
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
-    org_id: Mapped[UUID] = mapped_column(nullable=False)
+    org_id: Mapped[UUID] = mapped_column(index=True, nullable=False)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     full_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -36,4 +36,22 @@ class UserAccount(AuthBase):
         default=lambda: datetime.now(UTC),
         server_default=func.now(),
         onupdate=func.now(),
+    )
+
+
+class OrgEmailDomain(AuthBase):
+    __tablename__ = "org_email_domain"
+    __table_args__ = (
+        CheckConstraint("domain = lower(btrim(domain))", name="ck_org_email_domain_normalized"),
+        CheckConstraint("length(domain) > 0", name="ck_org_email_domain_nonempty"),
+        {"schema": "auth"},
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    org_id: Mapped[UUID] = mapped_column(index=True, nullable=False)
+    domain: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        server_default=func.now(),
     )

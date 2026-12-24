@@ -1,11 +1,37 @@
 """LeadRadar Auth package - public API."""
 
 from leadradar_auth.dependencies import get_current_principal, require_roles
-from leadradar_auth.models import UserAccount, auth_metadata
+from leadradar_auth.domains import (
+    DomainConflictError,
+    EmailDomainNotAllowedError,
+    InvalidEmailDomainError,
+    extract_email_domain,
+    is_domain_allowed,
+    normalize_domain,
+    normalize_domains,
+)
+from leadradar_auth.google import (
+    GoogleOAuthClient,
+    GoogleOAuthError,
+    GoogleRedirectNotAllowedError,
+    GoogleStateError,
+    GoogleUserInfo,
+    HttpxGoogleOAuthClient,
+    build_google_authorize_url,
+    create_oauth_state,
+    get_google_oauth_client,
+    is_google_configured,
+    parse_allowed_redirects,
+    resolve_redirect_target,
+    verify_oauth_state,
+)
+from leadradar_auth.models import OrgEmailDomain, UserAccount, auth_metadata
 from leadradar_auth.router import create_auth_router, reset_login_rate_limit
 from leadradar_auth.schemas import (
     LoginIn,
     LoginResponse,
+    OrgDomainsOut,
+    OrgDomainsUpdate,
     Principal,
     Role,
     TokenResponse,
@@ -19,8 +45,20 @@ from leadradar_auth.settings import AuthSettings, auth_settings, insecure_jwt_se
 __all__ = [
     "AuthService",
     "AuthSettings",
+    "DomainConflictError",
+    "EmailDomainNotAllowedError",
+    "GoogleOAuthClient",
+    "GoogleOAuthError",
+    "GoogleRedirectNotAllowedError",
+    "GoogleStateError",
+    "GoogleUserInfo",
+    "HttpxGoogleOAuthClient",
+    "InvalidEmailDomainError",
     "LoginIn",
     "LoginResponse",
+    "OrgDomainsOut",
+    "OrgDomainsUpdate",
+    "OrgEmailDomain",
     "Principal",
     "Role",
     "TokenResponse",
@@ -30,9 +68,20 @@ __all__ = [
     "UserUpdate",
     "auth_metadata",
     "auth_settings",
+    "build_google_authorize_url",
     "create_auth_router",
+    "create_oauth_state",
+    "extract_email_domain",
     "get_current_principal",
+    "get_google_oauth_client",
     "insecure_jwt_secret_reason",
+    "is_domain_allowed",
+    "is_google_configured",
+    "normalize_domain",
+    "normalize_domains",
+    "parse_allowed_redirects",
     "require_roles",
     "reset_login_rate_limit",
+    "resolve_redirect_target",
+    "verify_oauth_state",
 ]

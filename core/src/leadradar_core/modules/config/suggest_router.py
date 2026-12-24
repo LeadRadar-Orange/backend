@@ -15,25 +15,27 @@ from leadradar_core.adapters.llm import SqlLLMCache, SqlUsageSink
 from leadradar_core.db.session import async_session_factory, get_db_session
 from leadradar_core.modules.config.models import Service
 from leadradar_core.modules.intelligence.service import load_bundle
-from leadradar_core.settings import settings
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(tags=["config"])
 
-_llm: ai.LLMClient | None = None
+_llms: dict[UUID, ai.LLMClient] = {}
 
 
-def get_assist_llm() -> ai.LLMClient:
-    """The LLM gateway for config helpers (cheap pool); built once per process. Overridden in tests."""
-    global _llm
-    if _llm is None:
-        _llm = ai.GeminiClient.from_settings(
+def get_assist_llm(
+    principal: Annotated[Principal, Depends(get_current_principal)],
+) -> ai.LLMClient:
+    """The LLM gateway for config helpers (cheap pool); cached per org. Overridden in tests."""
+    llm = _llms.get(principal.org_id)
+    if llm is None:
+        llm = ai.GeminiClient.from_settings(
             ai.LLMSettings(),
-            usage=SqlUsageSink(async_session_factory, settings.DEFAULT_ORG_ID),
-            cache=SqlLLMCache(async_session_factory, settings.DEFAULT_ORG_ID),
+            usage=SqlUsageSink(async_session_factory, principal.org_id),
+            cache=SqlLLMCache(async_session_factory, principal.org_id),
         )
-    return _llm
+        _llms[principal.org_id] = llm
+    return llm
 
 
 class SuggestedQuestionOut(BaseModel):

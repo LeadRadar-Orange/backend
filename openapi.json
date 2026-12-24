@@ -395,6 +395,212 @@
         }
       }
     },
+    "/api/v1/auth/domains": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "List Org Domains",
+        "operationId": "list_org_domains_api_v1_auth_domains_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgDomainsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Replace Org Domains",
+        "operationId": "replace_org_domains_api_v1_auth_domains_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrgDomainsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgDomainsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/google/login": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Google Login",
+        "operationId": "google_login_api_v1_auth_google_login_get",
+        "parameters": [
+          {
+            "name": "redirect_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Redirect To"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/google/callback": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Google Callback",
+        "operationId": "google_callback_api_v1_auth_google_callback_get",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Code"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/meta/industries": {
       "get": {
         "tags": [
@@ -563,7 +769,7 @@
           "meta"
         ],
         "summary": "Get Labels",
-        "description": "UI labels: signal categories (ai presets) and canonical enums (ARCHITECTURE §4.7).",
+        "description": "UI labels: signal categories (ai presets) and canonical enums (ARCHITECTURE \u00a74.7).",
         "operationId": "get_labels_api_v1_meta_labels_get",
         "responses": {
           "200": {
@@ -1962,10 +2168,10 @@
                   "type": "null"
                 }
               ],
-              "description": "lead: has a current score for the service (any service when none), analyzed within stale_days · not_lead: no current score · stale: has a score, last analyzed more than stale_days ago",
+              "description": "lead: has a current score for the service (any service when none), analyzed within stale_days \u00b7 not_lead: no current score \u00b7 stale: has a score, last analyzed more than stale_days ago",
               "title": "Lead State"
             },
-            "description": "lead: has a current score for the service (any service when none), analyzed within stale_days · not_lead: no current score · stale: has a score, last analyzed more than stale_days ago"
+            "description": "lead: has a current score for the service (any service when none), analyzed within stale_days \u00b7 not_lead: no current score \u00b7 stale: has a score, last analyzed more than stale_days ago"
           },
           {
             "name": "stale_days",
@@ -2315,7 +2521,7 @@
           "accounts"
         ],
         "summary": "Import Companies Csv",
-        "description": "Import companies from CSV (≤ 5 MB, ≤ 5 000 rows). Mappings: default template, crunchbase, custom.",
+        "description": "Import companies from CSV (\u2264 5 MB, \u2264 5 000 rows). Mappings: default template, crunchbase, custom.",
         "operationId": "import_companies_csv_api_v1_companies_import_post",
         "security": [
           {
@@ -3296,10 +3502,10 @@
                   "type": "null"
                 }
               ],
-              "description": "Only the companies of this run — also those still being analyzed (score null, analysis_status queued/running); unfinished rows come first",
+              "description": "Only the companies of this run \u2014 also those still being analyzed (score null, analysis_status queued/running); unfinished rows come first",
               "title": "Run Id"
             },
-            "description": "Only the companies of this run — also those still being analyzed (score null, analysis_status queued/running); unfinished rows come first"
+            "description": "Only the companies of this run \u2014 also those still being analyzed (score null, analysis_status queued/running); unfinished rows come first"
           },
           {
             "name": "run_ids",
@@ -3673,10 +3879,10 @@
                   "type": "null"
                 }
               ],
-              "description": "Only the companies of this run — also those still being analyzed (score null, analysis_status queued/running); unfinished rows come first",
+              "description": "Only the companies of this run \u2014 also those still being analyzed (score null, analysis_status queued/running); unfinished rows come first",
               "title": "Run Id"
             },
-            "description": "Only the companies of this run — also those still being analyzed (score null, analysis_status queued/running); unfinished rows come first"
+            "description": "Only the companies of this run \u2014 also those still being analyzed (score null, analysis_status queued/running); unfinished rows come first"
           },
           {
             "name": "run_ids",
@@ -4697,7 +4903,7 @@
           "alerts"
         ],
         "summary": "Watch Company Endpoint",
-        "description": "Creates or re-activates the \"<company> — any signal\" rule (in-app and e-mail).\n\nThe company becomes tracked (monitoring follows the watch), and when it was never analyzed or its data is\nolder than the refresh interval, a refresh run for it is queued at once (not when one is already active).",
+        "description": "Creates or re-activates the \"<company> \u2014 any signal\" rule (in-app and e-mail).\n\nThe company becomes tracked (monitoring follows the watch), and when it was never analyzed or its data is\nolder than the refresh interval, a refresh run for it is queued at once (not when one is already active).",
         "operationId": "watch_company_endpoint_api_v1_companies__id__watch_post",
         "security": [
           {
@@ -4953,6 +5159,48 @@
           }
         }
       }
+    },
+    "/api/v1/signup/requests": {
+      "post": {
+        "tags": [
+          "signup"
+        ],
+        "summary": "Create Registration Request",
+        "description": "Store a pending company registration request without creating a user, organization, or session.",
+        "operationId": "create_registration_request_api_v1_signup_requests_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegistrationRequestCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrationRequestOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5182,7 +5430,7 @@
               }
             ],
             "title": "Column Map",
-            "description": "mapping=custom: JSON object target field → CSV column, e.g. {\"name\": \"Company\"}"
+            "description": "mapping=custom: JSON object target field \u2192 CSV column, e.g. {\"name\": \"Company\"}"
           }
         },
         "type": "object",
@@ -8884,6 +9132,39 @@
         "title": "NotificationTierChange",
         "description": "The tier change behind a `tier` notification."
       },
+      "OrgDomainsOut": {
+        "properties": {
+          "domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Domains"
+          }
+        },
+        "type": "object",
+        "required": [
+          "domains"
+        ],
+        "title": "OrgDomainsOut"
+      },
+      "OrgDomainsUpdate": {
+        "properties": {
+          "domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Domains"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "domains"
+        ],
+        "title": "OrgDomainsUpdate"
+      },
       "OutreachDraftOut": {
         "properties": {
           "channel": {
@@ -9383,6 +9664,72 @@
           "updated"
         ],
         "title": "ReadAllOut"
+      },
+      "RegistrationRequestCreate": {
+        "properties": {
+          "company_name": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Company Name"
+          },
+          "country": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Country"
+          },
+          "contact_name": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Contact Name"
+          },
+          "work_email": {
+            "type": "string",
+            "format": "email",
+            "title": "Work Email"
+          },
+          "phone": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Phone"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "company_name",
+          "country",
+          "contact_name",
+          "work_email",
+          "phone"
+        ],
+        "title": "RegistrationRequestCreate"
+      },
+      "RegistrationRequestOut": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "pending",
+            "title": "Status",
+            "default": "pending"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "Registration request received. Our team will be in touch."
+          }
+        },
+        "type": "object",
+        "title": "RegistrationRequestOut"
       },
       "RescoreResult": {
         "properties": {
@@ -11120,6 +11467,11 @@
             "format": "uuid",
             "title": "Id"
           },
+          "org_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Org Id"
+          },
           "email": {
             "type": "string",
             "format": "email",
@@ -11164,6 +11516,7 @@
         "type": "object",
         "required": [
           "id",
+          "org_id",
           "email",
           "role",
           "is_active"

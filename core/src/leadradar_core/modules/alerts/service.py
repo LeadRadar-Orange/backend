@@ -15,6 +15,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from leadradar_auth import UserAccount
+from leadradar_core.db.session import tenant_session
 from leadradar_core.modules.accounts.models import Company
 from leadradar_core.modules.activity import events
 from leadradar_core.modules.activity.dispatcher import Event
@@ -45,7 +46,7 @@ from leadradar_core.modules.runs.models import AnalysisRun
 from leadradar_core.settings import settings
 from leadradar_core.worker.enqueue import enqueue_analysis
 from pydantic import ValidationError
-from sqlalchemy import ColumnElement, Text, cast, exists, func, select
+from sqlalchemy import ColumnElement, Text, and_, cast, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog import get_logger
 
@@ -249,38 +250,45 @@ def _ids(values: Iterable[Any]) -> set[UUID]:
     return ids
 
 
-async def signal_verdicts(session: AsyncSession, user_id: UUID, signal_ids: Iterable[Any]) -> dict[str, str]:
+async def signal_verdicts(
+    session: AsyncSession, org_id: UUID, user_id: UUID, signal_ids: Iterable[Any]
+) -> dict[str, str]:
     """{signal id: verdict} of the user's signal feedback, in one query."""
     ids = _ids(signal_ids)
     if not ids:
         return {}
     rows = await session.execute(
         select(Feedback.target_id, Feedback.verdict).where(
-            Feedback.user_id == user_id, Feedback.target_type == "signal", Feedback.target_id.in_(ids)
+            Feedback.org_id == org_id,
+            Feedback.user_id == user_id,
+            Feedback.target_type == "signal",
+            Feedback.target_id.in_(ids),
         )
     )
     return {str(target_id): verdict for target_id, verdict in rows.all()}
 
 
-async def score_hooks(session: AsyncSession, score_ids: Iterable[Any]) -> dict[str, str | None]:
+async def score_hooks(session: AsyncSession, org_id: UUID, score_ids: Iterable[Any]) -> dict[str, str | None]:
     """{lead_score id: hook}, in one query."""
     ids = _ids(score_ids)
     if not ids:
         return {}
-    rows = await session.execute(select(LeadScore.id, LeadScore.hook).where(LeadScore.id.in_(ids)))
+    rows = await session.execute(
+        select(LeadScore.id, LeadScore.hook).where(LeadScore.org_id == org_id, LeadScore.id.in_(ids))
+    )
     return {str(score_id): hook for score_id, hook in rows.all()}
 
 
 async def notifications_out(
-    session: AsyncSession, user_id: UUID, rows: Sequence[Notification]
+    session: AsyncSession, org_id: UUID, user_id: UUID, rows: Sequence[Notification]
 ) -> list[NotificationOut]:
     """API rows with the structured signal / tier change: the user's verdicts and the hooks in two queries."""
     details = [n.details or {} for n in rows]
     feedback = await signal_verdicts(
-        session, user_id, (d["signal"].get("id") for d in details if d.get("signal"))
+        session, org_id, user_id, (d["signal"].get("id") for d in details if d.get("signal"))
     )
     hooks = await score_hooks(
-        session, (d["tier_change"].get("lead_score_id") for d in details if d.get("tier_change"))
+        session, org_id, (d["tier_change"].get("lead_score_id") for d in details if d.get("tier_change"))
     )
     out = []
     for row, d in zip(rows, details, strict=True):
@@ -435,10 +443,14 @@ async def company_firmographics(
 # --- delivery ----------------------------------------------------------------------------------
 
 
-async def user_email(session: AsyncSession, user_id: UUID) -> str | None:
+async def user_email(session: AsyncSession, org_id: UUID, user_id: UUID) -> str | None:
     return (
         await session.execute(
-            select(UserAccount.email).where(UserAccount.id == user_id, UserAccount.is_active.is_(True))
+            select(UserAccount.email).where(
+                UserAccount.id == user_id,
+                UserAccount.org_id == org_id,
+                UserAccount.is_active.is_(True),
+            )
         )
     ).scalar_one_or_none()
 
@@ -452,7 +464,13 @@ async def notify(
     """
     if draft.event_id is not None:
         duplicate = await session.scalar(
-            select(exists().where(Notification.rule_id == rule.id, Notification.event_id == draft.event_id))
+            select(
+                exists().where(
+                    Notification.org_id == rule.org_id,
+                    Notification.rule_id == rule.id,
+                    Notification.event_id == draft.event_id,
+                )
+            )
         )
         if duplicate:
             return None
@@ -487,7 +505,7 @@ async def notify(
 async def _send_email(session: AsyncSession, rule: AlertRule, draft: Draft, mailer: Mailer | None) -> str:
     if mailer is None:
         return "skipped"
-    to = await user_email(session, rule.user_id)
+    to = await user_email(session, rule.org_id, rule.user_id)
     if not to:
         log.info("alert_email_skipped", rule_id=str(rule.id), reason="no active user e-mail")
         return "skipped"
@@ -624,7 +642,7 @@ async def jobs_threshold_drafts(
     service_id = UUID(str(service_ids[0])) if service_ids else None
     stmt = (
         select(Company, func.count(Document.id).label("jobs"))
-        .join(Document, Document.company_id == Company.id)
+        .join(Document, and_(Document.company_id == Company.id, Document.org_id == rule.org_id))
         .where(
             Company.org_id == rule.org_id,
             Document.source_type == "jobs",
@@ -654,30 +672,48 @@ async def evaluate_jobs_thresholds(
     """One pass over the jobs_threshold rules; a (rule, company) is notified at most once per window."""
     now = now or datetime.now(UTC)
     created: list[Notification] = []
-    async with session_factory() as session, session.begin():
-        stmt = select(AlertRule).where(
-            AlertRule.is_active.is_(True), AlertRule.trigger["kind"].astext == "jobs_threshold"
-        )
-        if only_org is not None:
-            stmt = stmt.where(AlertRule.org_id == only_org)
-        for rule in (await session.execute(stmt.order_by(AlertRule.created_at))).scalars().all():
-            window_h = int((rule.trigger or {}).get("jobs_window_h") or DEFAULT_JOBS_WINDOW_H)
-            since = now - timedelta(hours=window_h)
-            for draft in await jobs_threshold_drafts(session, rule, public_origin, now):
-                already = await session.scalar(
-                    select(
-                        exists().where(
-                            Notification.rule_id == rule.id,
-                            Notification.company_id == draft.company_id,
-                            Notification.created_at >= since,
+    if only_org is not None:
+        org_ids = [only_org]
+    else:
+        async with session_factory() as session:
+            org_ids = list(
+                (
+                    await session.execute(
+                        select(AlertRule.org_id)
+                        .where(
+                            AlertRule.is_active.is_(True),
+                            AlertRule.trigger["kind"].astext == "jobs_threshold",
+                        )
+                        .distinct()
+                    )
+                ).scalars()
+            )
+    for org_id in org_ids:
+        async with tenant_session(org_id, session_factory) as session, session.begin():
+            stmt = select(AlertRule).where(
+                AlertRule.org_id == org_id,
+                AlertRule.is_active.is_(True),
+                AlertRule.trigger["kind"].astext == "jobs_threshold",
+            )
+            for rule in (await session.execute(stmt.order_by(AlertRule.created_at))).scalars().all():
+                window_h = int((rule.trigger or {}).get("jobs_window_h") or DEFAULT_JOBS_WINDOW_H)
+                since = now - timedelta(hours=window_h)
+                for draft in await jobs_threshold_drafts(session, rule, public_origin, now):
+                    already = await session.scalar(
+                        select(
+                            exists().where(
+                                Notification.org_id == rule.org_id,
+                                Notification.rule_id == rule.id,
+                                Notification.company_id == draft.company_id,
+                                Notification.created_at >= since,
+                            )
                         )
                     )
-                )
-                if already:
-                    continue
-                row = await notify(session, rule, draft, mailer)
-                if row is not None:
-                    created.append(row)
+                    if already:
+                        continue
+                    row = await notify(session, rule, draft, mailer)
+                    if row is not None:
+                        created.append(row)
     return created
 
 
@@ -705,6 +741,7 @@ def render_digest(items: Sequence[tuple[Notification, str]], public_origin: str)
 
 async def _send_digest(
     session: AsyncSession,
+    org_id: UUID,
     user_id: UUID,
     items: Sequence[tuple[Notification, str]],
     public_origin: str,
@@ -712,7 +749,7 @@ async def _send_digest(
 ) -> str:
     if mailer is None:
         return "skipped"
-    to = await user_email(session, user_id)
+    to = await user_email(session, org_id, user_id)
     if not to:
         log.info("alert_digest_skipped", user_id=str(user_id), reason="no active user e-mail")
         return "skipped"
@@ -743,15 +780,15 @@ async def send_email_digests(
     """
     now = now or datetime.now(UTC)
     daily_due = now.astimezone(UTC).hour == settings.ALERTS_DAILY_DIGEST_HOUR
-    users = select(Notification.user_id).where(_QUEUED).distinct()
+    users = select(Notification.org_id, Notification.user_id).where(_QUEUED).distinct()
     if only_org is not None:
         users = users.where(Notification.org_id == only_org)
     async with session_factory() as session:
-        user_ids = list((await session.execute(users)).scalars().all())
+        user_orgs = list((await session.execute(users)).all())
     sent = 0
-    for user_id in user_ids:  # a transaction per user: the rows are marked together with their e-mail
-        async with session_factory() as session, session.begin():
-            outcome = await _user_digest(session, user_id, daily_due, public_origin, mailer, only_org)
+    for org_id, user_id in user_orgs:  # a transaction per (org, user): rows are marked with their e-mail
+        async with tenant_session(org_id, session_factory) as session, session.begin():
+            outcome = await _user_digest(session, org_id, user_id, daily_due, public_origin, mailer)
         if outcome == "sent":
             sent += 1
     return sent
@@ -759,23 +796,21 @@ async def send_email_digests(
 
 async def _user_digest(
     session: AsyncSession,
+    org_id: UUID,
     user_id: UUID,
     daily_due: bool,
     public_origin: str,
     mailer: Mailer | None,
-    only_org: UUID | None,
 ) -> str | None:
     """The user's digest of the due queued e-mails; the delivery outcome, None when nothing is due."""
     stmt = (
         select(Notification, AlertRule, Company.name)
-        .join(Company, Company.id == Notification.company_id)
-        .outerjoin(AlertRule, AlertRule.id == Notification.rule_id)
-        .where(Notification.user_id == user_id, _QUEUED)
+        .join(Company, and_(Company.id == Notification.company_id, Company.org_id == org_id))
+        .outerjoin(AlertRule, and_(AlertRule.id == Notification.rule_id, AlertRule.org_id == org_id))
+        .where(Notification.org_id == org_id, Notification.user_id == user_id, _QUEUED)
         .order_by(Notification.created_at.desc(), Notification.id)
         .with_for_update(of=Notification, skip_locked=True)  # a concurrent run skips these rows
     )
-    if only_org is not None:
-        stmt = stmt.where(Notification.org_id == only_org)
     items: list[tuple[Notification, str]] = []
     for notification, rule, company_name in (await session.execute(stmt)).all():
         if rule is None or not rule.is_active or "email" not in (rule.channels or []):
@@ -784,7 +819,7 @@ async def _user_digest(
             items.append((notification, company_name))
     if not items:
         return None
-    outcome = await _send_digest(session, user_id, items, public_origin, mailer)
+    outcome = await _send_digest(session, org_id, user_id, items, public_origin, mailer)
     for notification, _ in items:
         notification.delivered = {**notification.delivered, "email": outcome}
     return outcome
@@ -820,7 +855,9 @@ async def watch_company(
     re-checked: it becomes tracked, and a refresh run is queued when it was never analyzed or its analysis is
     older than APP_WATCH_STALE_AFTER_H (unless a run with the company is already active)."""
     # the row lock serializes concurrent watches of the company: one refresh run at most
-    await session.execute(select(Company.id).where(Company.id == company.id).with_for_update())
+    await session.execute(
+        select(Company.id).where(Company.id == company.id, Company.org_id == org_id).with_for_update()
+    )
     stmt = (
         select(AlertRule)
         .where(
@@ -989,9 +1026,10 @@ async def unwatch_company(session: AsyncSession, org_id: UUID, user_id: UUID, co
     return len(rows)
 
 
-def watched_expr(user_id: UUID, company_id_column: Any):
+def watched_expr(org_id: UUID, user_id: UUID, company_id_column: Any):
     """SQL: the user has an active rule whose scope names the company (usable inside a bigger query)."""
     return exists().where(
+        AlertRule.org_id == org_id,
         AlertRule.user_id == user_id,
         AlertRule.is_active.is_(True),
         AlertRule.scope["company_ids"].has_key(cast(company_id_column, Text)),

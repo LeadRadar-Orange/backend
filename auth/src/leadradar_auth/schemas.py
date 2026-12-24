@@ -2,7 +2,9 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr
+from pydantic import BaseModel, ConfigDict, EmailStr, field_validator
+
+from leadradar_auth.domains import InvalidEmailDomainError, normalize_domains
 
 Role = Literal["admin", "sales"]
 
@@ -29,6 +31,7 @@ class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    org_id: UUID
     email: EmailStr
     full_name: str | None = None
     role: Role
@@ -66,3 +69,21 @@ class UserUpdate(BaseModel):
     role: Role | None = None
     is_active: bool | None = None
     password: str | None = None
+
+
+class OrgDomainsOut(BaseModel):
+    domains: list[str]
+
+
+class OrgDomainsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    domains: list[str]
+
+    @field_validator("domains")
+    @classmethod
+    def _validate_domains(cls, value: list[str]) -> list[str]:
+        try:
+            return normalize_domains(value)
+        except InvalidEmailDomainError as exc:
+            raise ValueError(str(exc)) from exc

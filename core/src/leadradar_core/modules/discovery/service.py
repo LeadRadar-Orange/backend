@@ -187,7 +187,9 @@ async def search(
     if not service or service.org_id != org_id:
         raise NotFoundException("Service not found")
     icp_row = (
-        await session.execute(select(ICPProfile).where(ICPProfile.service_id == service.id))
+        await session.execute(
+            select(ICPProfile).where(ICPProfile.service_id == service.id, ICPProfile.org_id == org_id)
+        )
     ).scalar_one_or_none()
     icp = icp_config(icp_row)
     query = build_discovery_query(icp, search_in)

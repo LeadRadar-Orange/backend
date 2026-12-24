@@ -24,7 +24,7 @@ from leadradar_core.modules.integrations.schemas import HubSpotPushIn, HubSpotPu
 from leadradar_core.modules.intelligence.models import Signal
 from leadradar_core.modules.leads.models import LeadScore
 from leadradar_core.settings import settings
-from sqlalchemy import case, select
+from sqlalchemy import and_, case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(tags=["integrations"])
@@ -46,6 +46,10 @@ async def hubspot_status(principal: Annotated[Principal, Depends(get_current_pri
 async def _snapshot(
     session: AsyncSession, company: Company, service_id: UUID | None
 ) -> tuple[LeadSnapshot, UUID]:
+    if service_id is not None:
+        requested_service = await session.get(Service, service_id)
+        if requested_service is None or requested_service.org_id != company.org_id:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Service not found")
     stmt = select(LeadScore).where(
         LeadScore.company_id == company.id,
         LeadScore.org_id == company.org_id,
@@ -57,13 +61,19 @@ async def _snapshot(
     if score is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "The lead has no score yet: analyze the company first")
     service = await session.get(Service, score.service_id)
+    if service is not None and service.org_id != company.org_id:
+        service = None
 
     strength = case({"strong": 0, "moderate": 1}, value=Signal.strength, else_=2)
     rows = (
         await session.execute(
             select(Signal, SignalQuestion.text)
-            .join(SignalQuestion, Signal.question_id == SignalQuestion.id)
+            .join(
+                SignalQuestion,
+                and_(Signal.question_id == SignalQuestion.id, SignalQuestion.org_id == company.org_id),
+            )
             .where(
+                Signal.org_id == company.org_id,
                 Signal.company_id == company.id,
                 Signal.service_id == score.service_id,
                 Signal.status == "active",
@@ -142,6 +152,8 @@ async def push_to_hubspot(
 
     synced_at = datetime.now(UTC)
     company = await session.get(Company, company_id)
+    if company is None or company.org_id != principal.org_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Company not found")
     company.hubspot_company_id = result.company_id
     company.hubspot_synced_at = synced_at
     events.emit_event(

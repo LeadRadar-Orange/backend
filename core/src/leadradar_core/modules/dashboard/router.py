@@ -17,7 +17,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from leadradar_auth.dependencies import get_current_principal
 from leadradar_auth.schemas import Principal
 from leadradar_core.db.session import get_db_session
@@ -25,6 +25,7 @@ from leadradar_core.modules.accounts.models import Company
 from leadradar_core.modules.activity.events import CRM_PUSHED, LEAD_TIER_CHANGED
 from leadradar_core.modules.activity.models import DomainEvent
 from leadradar_core.modules.alerts.models import Notification
+from leadradar_core.modules.config.models import Service
 from leadradar_core.modules.dashboard.schemas import (
     DashboardDay,
     DashboardLeads,
@@ -68,6 +69,12 @@ async def get_dashboard(
     period: Annotated[Period, Query(description="today, week (7 days) or month (30 days)")] = "week",
 ) -> DashboardOut:
     org_id = principal.org_id
+    if service_id is not None:
+        exists = await session.scalar(
+            select(Service.id).where(Service.id == service_id, Service.org_id == org_id)
+        )
+        if exists is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Service not found")
     since = period_since(period)
     service_text = str(service_id) if service_id is not None else None
 

@@ -17,6 +17,7 @@ from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog import get_logger
 
+from leadradar_core.db.session import tenant_session
 from leadradar_core.modules.accounts.models import Company
 from leadradar_core.modules.config.models import Service
 from leadradar_core.modules.intelligence.models import Signal
@@ -112,11 +113,22 @@ def _set(score: LeadScore, input_hash: str, hook: str | None, signal_ids: list[A
 
 
 async def process_score(
-    session_factory: async_sessionmaker[AsyncSession], score_id: UUID, llm: ai.LLMClient
+    session_factory: async_sessionmaker[AsyncSession],
+    score_id: UUID,
+    llm: ai.LLMClient,
+    *,
+    org_id: UUID | None = None,
 ) -> str:
     """Hook of one lead score: "reused", "template", "generated", "rejected", "skipped" (gone, taken by
     another tick, or no longer current). ai.QuotaExhausted / ai.LLMUnavailable propagate: retried later."""
-    async with session_factory() as session, session.begin():
+    if org_id is None:
+        async with session_factory() as session:
+            org_id = (
+                await session.execute(select(LeadScore.org_id).where(LeadScore.id == score_id))
+            ).scalar_one_or_none()
+        if org_id is None:
+            return "skipped"
+    async with tenant_session(org_id, session_factory) as session, session.begin():
         score = (
             await session.execute(
                 select(LeadScore)
@@ -151,7 +163,7 @@ async def process_score(
     except Exception as e:  # a bad answer or request: no hook for this input, never retried in a loop
         log.warning("lead_hook_failed", score_id=str(score_id), error=f"{type(e).__name__}: {e}")
         hook = ai.LeadHook(hook=None, rejected=f"{type(e).__name__}")
-    async with session_factory() as session, session.begin():
+    async with tenant_session(org_id, session_factory) as session, session.begin():
         score = await session.get(LeadScore, score_id, with_for_update=True)
         if score is None or score.hook_input_hash is not None:
             return "skipped"
@@ -170,17 +182,19 @@ async def generate_pending_hooks(
     only_org: UUID | None = None,
 ) -> dict[str, int]:
     """One pass over the oldest current scores without a hook; returns {outcome: count}."""
-    stmt = select(LeadScore.id).where(LeadScore.is_current.is_(True), LeadScore.hook_input_hash.is_(None))
+    stmt = select(LeadScore.id, LeadScore.org_id).where(
+        LeadScore.is_current.is_(True), LeadScore.hook_input_hash.is_(None)
+    )
     if only_org is not None:
         stmt = stmt.where(LeadScore.org_id == only_org)
     async with session_factory() as session:
-        ids = list(
-            (await session.execute(stmt.order_by(LeadScore.computed_at, LeadScore.id).limit(limit))).scalars()
+        rows = list(
+            (await session.execute(stmt.order_by(LeadScore.computed_at, LeadScore.id).limit(limit))).all()
         )
     outcomes: dict[str, int] = {}
-    for score_id in ids:
+    for score_id, org_id in rows:
         try:
-            outcome = await process_score(session_factory, score_id, llm)
+            outcome = await process_score(session_factory, score_id, llm, org_id=org_id)
         except (ai.QuotaExhausted, ai.LLMUnavailable) as e:
             log.info("lead_hooks_paused", reason=f"{type(e).__name__}: {e}", at=datetime.now(UTC).isoformat())
             break

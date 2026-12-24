@@ -76,7 +76,12 @@ async def _upsert_feedback(
 def _same_evidence(sig: Signal):
     """Rows of the company and service that carry the same evidence (older runs included)."""
     key = Signal.evidence_key == sig.evidence_key if sig.evidence_key else Signal.id == sig.id
-    return and_(Signal.company_id == sig.company_id, Signal.service_id == sig.service_id, key)
+    return and_(
+        Signal.org_id == sig.org_id,
+        Signal.company_id == sig.company_id,
+        Signal.service_id == sig.service_id,
+        key,
+    )
 
 
 async def _sync_rejection(session: AsyncSession, sig: Signal) -> bool:
@@ -89,6 +94,7 @@ async def _sync_rejection(session: AsyncSession, sig: Signal) -> bool:
         await session.execute(
             select(
                 exists().where(
+                    Feedback.org_id == sig.org_id,
                     Feedback.target_type == "signal",
                     Feedback.verdict == "incorrect",
                     Feedback.target_id.in_(select(Signal.id).where(_same_evidence(sig))),
@@ -114,10 +120,13 @@ def _score_summary(row: LeadScore | None) -> ScoreSummary | None:
     return ScoreSummary.model_validate(row) if row is not None else None
 
 
-async def _current_score(session: AsyncSession, company_id: UUID, service_id: UUID) -> LeadScore | None:
+async def _current_score(
+    session: AsyncSession, org_id: UUID, company_id: UUID, service_id: UUID
+) -> LeadScore | None:
     return (
         await session.execute(
             select(LeadScore).where(
+                LeadScore.org_id == org_id,
                 LeadScore.company_id == company_id,
                 LeadScore.service_id == service_id,
                 LeadScore.is_current.is_(True),
@@ -130,7 +139,7 @@ async def _score_after_vote(session: AsyncSession, org_id: UUID, sig: Signal) ->
     if await _sync_rejection(session, sig):
         # pure ai.score_company over stored signals, same transaction as the vote
         return _score_summary(await rescore_company(session, org_id, sig.company_id, sig.service_id))
-    return _score_summary(await _current_score(session, sig.company_id, sig.service_id))
+    return _score_summary(await _current_score(session, org_id, sig.company_id, sig.service_id))
 
 
 @router.post(
@@ -172,6 +181,7 @@ async def withdraw_signal_feedback(
     result = await session.execute(
         delete(Feedback)
         .where(
+            Feedback.org_id == principal.org_id,
             Feedback.user_id == principal.user_id,
             Feedback.target_type == "signal",
             Feedback.target_id == sig.id,
@@ -206,7 +216,7 @@ async def feedback_lead(
     )
     domain_events.feedback_created(session, fb)
     out = FeedbackOut.model_validate(fb)
-    out.score = _score_summary(await _current_score(session, company_id, fb_in.service_id))
+    out.score = _score_summary(await _current_score(session, principal.org_id, company_id, fb_in.service_id))
     await session.commit()
     return out
 
@@ -226,8 +236,15 @@ async def get_quality(
     sig_stmt = (
         select(Signal.category, source_type, Feedback.verdict, func.count(Feedback.id))
         .select_from(Feedback)
-        .join(Signal, and_(Feedback.target_type == "signal", Feedback.target_id == Signal.id))
-        .outerjoin(Document, Signal.document_id == Document.id)
+        .join(
+            Signal,
+            and_(
+                Feedback.target_type == "signal",
+                Feedback.target_id == Signal.id,
+                Signal.org_id == principal.org_id,
+            ),
+        )
+        .outerjoin(Document, and_(Signal.document_id == Document.id, Document.org_id == principal.org_id))
         .where(Feedback.org_id == principal.org_id)
         .group_by(Signal.category, source_type, Feedback.verdict)
     )

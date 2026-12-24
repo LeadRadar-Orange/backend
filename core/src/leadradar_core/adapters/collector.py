@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog import get_logger
 
 from leadradar_core.adapters import mapping
+from leadradar_core.db.session import tenant_session
 from leadradar_core.modules.accounts.models import Company
 from leadradar_core.modules.intelligence.models import Document
 
@@ -60,7 +61,7 @@ class ParserCollector:
         self._grace_s = collect_grace_s
 
     async def resolve(self, company: ai.CompanyProfile) -> ai.CompanyProfile:
-        async with self._sessions() as session:
+        async with tenant_session(self._org_id, self._sessions) as session:
             row = await session.get(Company, company.id)
         if row is None:
             return company
@@ -72,7 +73,7 @@ class ParserCollector:
         except TimeoutError:
             log.warning("resolve_timeout", domain=row.domain, timeout_s=self._resolve_timeout_s)
             return mapping.company_profile(row)
-        async with self._sessions() as session, session.begin():
+        async with tenant_session(self._org_id, self._sessions) as session, session.begin():
             row = await session.get(Company, company.id)
             mapping.apply_resolved(row, resolved)
             return mapping.company_profile(row)
@@ -88,14 +89,14 @@ class ParserCollector:
             Document.source_type.in_(request.source_types),
             func.coalesce(Document.published_at, Document.fetched_at) >= request.since,
         )
-        async with self._sessions() as session:
+        async with tenant_session(self._org_id, self._sessions) as session:
             rows = (await session.execute(stmt)).scalars().all()
         return [mapping.analysis_document(r) for r in rows]
 
     async def _collect_new(
         self, company: ai.CompanyProfile, request: ai.CollectRequest, source_types: set[str]
     ) -> None:
-        async with self._sessions() as session:
+        async with tenant_session(self._org_id, self._sessions) as session:
             row = await session.get(Company, company.id)
         if row is None:
             return
@@ -129,7 +130,7 @@ class ParserCollector:
         if not result.documents:
             return
         rows = [mapping.document_row(company.id, self._org_id, d) for d in result.documents]
-        async with self._sessions() as session, session.begin():
+        async with tenant_session(self._org_id, self._sessions) as session, session.begin():
             await session.execute(
                 insert(Document)
                 .values(rows)
